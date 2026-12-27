@@ -1,0 +1,123 @@
+# Storm
+
+A looping 20 second thunderstorm, recreated after [this post](https://x.com/yynill/status/2136950849943511254).
+WebGL2 and GLSL; needs Node and a recent Chrome or Edge. Exports go to `output/`.
+
+## Interactive
+
+    npm install
+    npm start
+
+Open http://localhost:5173.
+
+| Key | Action |
+| --- | --- |
+| Space | play / pause |
+| Left, Right (+ Shift) | step 1 (10) frames |
+| N | jump to the next lightning |
+| R | new random cloud |
+| A | axes on / off |
+| S | save the current frame as PNG |
+| H | hide / show the controls |
+
+## Command line
+
+`npm run still` saves PNG wallpapers and `npm run render` saves the 20 second video. Everything lands in
+`output/`. Put flags after `--`:
+
+    npm run still
+    npm run render
+
+Without flags you get a 2560x1440 still at 15.2 s, or a 2560x1440 video at 60 fps, both of cloud 8 without axes.
+
+| Flag | Used by | Default | Meaning |
+| --- | --- | --- | --- |
+| `--time` | still | `15.2` | moment in seconds, 0 to 20; separate several with commas |
+| `--seed` | both | `8` | cloud shape, 0 to 999999 |
+| `--size` | both | `2560x1440` | width x height in pixels |
+| `--zoom` | both | `1` | above 1 is closer, below 1 is further away |
+| `--axes` | both | off | draw the measuring box |
+| `--samples` | both | still `64`, video `6` | passes per frame; more is smoother and slower |
+| `--fps` | video | `60` | frames per second |
+| `--megabits` | video | `40` | bitrate limit in Mbit/s; lower it for a smaller file |
+| `--name` | both | automatic | file name, with its extension |
+
+### `--time`
+
+    npm run still -- --time 5.1
+    npm run still -- --time "2.16,5.1,16.94"
+
+The page shows a frame number: divide it by 60 to get the time (frame 306 is 5.1 s).
+
+### `--seed`
+
+    npm run still -- --seed 42
+    npm run render -- --seed 42
+
+### `--size`
+
+    npm run still -- --size 3840x2160
+    npm run still -- --size 3440x1440
+    npm run still -- --size 1440x2560 --zoom 0.8
+    npm run render -- --size 1920x1080
+
+The third one is an upright phone wallpaper; the smaller zoom keeps the whole cloud inside the narrow frame.
+
+### `--zoom`
+
+    npm run still -- --zoom 1.5
+    npm run render -- --zoom 1.25
+
+### `--axes`
+
+    npm run still -- --axes
+    npm run render -- --axes
+
+### `--samples`
+
+    npm run still -- --samples 128
+    npm run render -- --samples 12
+
+### `--fps`
+
+    npm run render -- --fps 30
+
+### `--megabits`
+
+    npm run render -- --megabits 4
+
+This is a ceiling, not a target. The default video only needs about 9 Mbit/s (23 MB), so values above that
+change little.
+
+### `--name`
+
+    npm run still -- --name my-storm.png
+    npm run render -- --name my-storm.mp4
+
+Use letters, digits, dots, dashes and underscores only. An existing file with the same name is replaced.
+Automatic names contain the seed, zoom and axes, plus time and size (stills) or height and fps (video), but not
+`--samples` or `--megabits`.
+
+### Several flags together
+
+    npm run still -- --seed 42 --time 5.1 --size 3840x2160 --zoom 1.5 --samples 128
+    npm run render -- --seed 42 --axes --fps 30 --name storm-with-axes.mp4
+
+### Another port for the page
+
+`npm start` uses port 5173. To change it in PowerShell:
+
+    $env:PORT=8080; npm start
+
+## Cloud seed
+
+The seed (0 to 999999) decides the shape of the cloud: tower, lean, shelf and every billow. The same seed
+always gives the same cloud. Set it on the page, in the address (`?seed=42`) or with `--seed 42`; it is
+part of every automatic file name. The default is `DEFAULT_SEED` in `src/storm.js`.
+
+## Where things are
+
+- `src/storm.js`: cloud shape, lightning schedule (`STRIKES`) and branching (`CHANNELS`), sun direction, camera
+- `src/shaders.js`: density, lighting, rain, tone mapping
+- `src/renderer.js`: bakes the 3D volumes once, then ray-marches each frame
+- `src/axes.js`: the measuring box

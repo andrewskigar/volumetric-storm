@@ -1,0 +1,1 @@
+{"name":"storm-clouds-wallpaper","version":"1.0.0","private":true,"type":"module","scripts":{"start":"node server.js","render":"node tools/render.js video","still":"node tools/render.js still"},"dependencies":{"mediabunny":"^1.66.8","puppeteer-core":"^26.3.0"}}

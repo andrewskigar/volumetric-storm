@@ -123,6 +123,7 @@ function buried([x, y, z, r], spheres) {
 
 // time: seconds; side: angle from the camera's viewing direction (0 = facing us, + = screen right);
 // bolt: whether a channel reaches the ground.
+// At most 16 fit in the renderer. Add new ones at the end: the position in this list seeds the shape of a bolt.
 const STRIKES = [
   { time: 0.62, side: 1.1, radius: 0.42, y: -0.08, power: 0.55 },
   { time: 2.08, side: -0.75, radius: 0.46, y: -0.2, power: 0.95, bolt: true },
@@ -137,6 +138,8 @@ const STRIKES = [
   { time: 15.14, side: 0.6, radius: 0.46, y: -0.18, power: 1.3, bolt: true },
   { time: 16.86, side: 0.8, radius: 0.48, y: -0.18, power: 1.0, bolt: true },
   { time: 18.36, side: -0.85, radius: 0.42, y: 0.05, power: 0.6 },
+  { time: 6.04, side: -0.95, radius: 0.38, y: 0.12, power: 0.75 },
+  { time: 19.46, side: 0.35, radius: 0.3, y: 0.2, power: 0.7 },
 ];
 
 const CLOUD_BASE = -0.4;
@@ -163,7 +166,7 @@ export const strikes = STRIKES.map((spec, index) => {
   ];
   const segments = spec.bolt ? boltSegments(source, rnd) : [];
   return { ...spec, source, pulses, segments, lights: strikeLights(source, segments, rnd) };
-});
+}).sort((a, b) => a.time - b.time);
 
 /** Brightness of strike `s` at `time`: glow lights the cloud, bolt is the visible channel. */
 export function strikeState(s, time) {

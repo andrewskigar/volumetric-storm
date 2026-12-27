@@ -41,6 +41,9 @@ Open http://localhost:5173.
     npm run still
     npm run render
 
+Exports use a finer cloud than the live preview (1024 instead of 640 voxels per side), so they look crisper.
+They need about 2 GB of free video memory.
+
 Without flags you get a 2560x1440 still at 15.2 s, or a 2560x1440 video at 60 fps, both of cloud 8 without axes.
 
 | Flag | Used by | Default | Meaning |
@@ -99,7 +102,7 @@ The third one is an upright phone wallpaper; the smaller zoom keeps the whole cl
 
     npm run render -- --megabits 4
 
-This is a ceiling, not a target. The default video only needs about 9 Mbit/s (23 MB), so values above that
+This is a ceiling, not a target. The default video only needs about 16 Mbit/s (40 MB), so values above that
 change little.
 
 ### `--name`
@@ -122,6 +125,27 @@ Automatic names contain the seed, zoom and axes, plus time and size (stills) or 
 
     $env:PORT=8080; npm start
 
+## Phone wallpapers
+
+| Phone | `--size` |
+| --- | --- |
+| Galaxy S25 | `1080x2340` |
+| Galaxy S25+, S25 Ultra | `1440x3120` |
+
+Three wallpapers for a Galaxy S25, each with a different cloud and lightning strike:
+
+    npm run still -- --seed 8 --time 5.1 --size 1080x2340 --zoom 0.75
+    npm run still -- --seed 12 --time 16.94 --size 1080x2340 --zoom 0.75
+    npm run still -- --seed 5 --time 2.16 --size 1080x2340 --zoom 0.75
+
+A phone screen is narrow, so `--zoom 0.75` keeps the whole cloud in view; use `1` for a closer crop. For another
+phone, use its screen resolution as width x height.
+
+On the page: pause on a frame you like, set Zoom to about 0.75, choose the phone under "Still size" and press
+Save still. The preview stays widescreen; only the saved picture is upright.
+
+Copy the PNG from `output/` to the phone, open it in Gallery and choose "Set as wallpaper" from the menu.
+
 ## Cloud seed
 
 The seed (0 to 999999) decides the shape of the cloud: tower, lean, shelf and every billow. The same seed
@@ -132,7 +156,8 @@ part of every automatic file name. The default is `DEFAULT_SEED` in `src/storm.j
 
 - `src/storm.js`: cloud shape, lightning schedule (`STRIKES`) and branching (`CHANNELS`), sun direction, camera
 - `src/shaders.js`: density, lighting, rain, tone mapping
-- `src/renderer.js`: bakes the 3D volumes once, then ray-marches each frame
+- `src/renderer.js`: bakes the 3D volumes once per cloud, then ray-marches each frame; `SHARPEN`, `PREVIEW_GRID`
+  and `EXPORT_GRID` set the crispness
 - `src/axes.js`: the measuring box
 
 ## Licence

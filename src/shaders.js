@@ -119,25 +119,27 @@ void main() {
 
   vec3 w = p * 6.0 + offset;
   vec3 warp = vec3(gradientNoise(w, UNTILED, 31), gradientNoise(w, UNTILED, 32), gradientNoise(w, UNTILED, 33));
-  vec3 q = p + warp * mix(0.042, 0.055, wispy);
+  vec3 q = p + warp * mix(0.042, 0.044, wispy);
   d = spheres(q);
 
   float bumps = 0.034 * (billow(q * 9.0 + offset, 1) - 0.62)
               + 0.018 * (billow(q * 20.0 + offset, 2) - 0.62)
-              + 0.008 * (billow(q * 43.0 + offset, 3) - 0.62);
+              + 0.011 * (billow(q * 43.0 + offset, 3) - 0.62)
+              + 0.006 * (billow(q * 91.0 + offset, 4) - 0.62)
+              + 0.003 * (billow(q * 170.0 + offset, 5) - 0.62);
   d -= bumps * mix(1.0, 0.45, wispy);
 
   vec3 stretched = q * mix(vec3(1.0), vec3(0.8, 1.2, 1.0), shelf);
   float torn = 0.0, amplitude = 0.55, frequency = 11.0;
   for (int i = 0; i < 5; i++) {
     torn += amplitude * gradientNoise(stretched * frequency + offset, UNTILED, 41 + i);
-    amplitude *= 0.64; frequency *= 2.07;
+    amplitude *= 0.68; frequency *= 2.07;
   }
   d += torn * mix(0.056, 0.10, wispy);
 
-  // Water droplets thin out gradually: density builds up over a deep shell, and fine turbulence
-  // eats into the thin outer part. A hard, uniform boundary would read as smoke or clay.
-  float body = clamp(-d / mix(0.056, 0.09, wispy), 0.0, 1.0);
+  // Density builds up over a shallow shell, and fine turbulence eats into its thin outer part.
+  // A deeper shell looks blurred; a hard, uniform boundary reads as smoke or clay.
+  float body = clamp(-d / mix(0.032, 0.06, wispy), 0.0, 1.0);
   float erosion = 0.0;
   amplitude = 0.5; frequency = 26.0;
   for (int i = 0; i < 4; i++) {
@@ -146,7 +148,7 @@ void main() {
   }
   erosion = clamp(0.5 + 0.9 * erosion, 0.0, 1.0) * mix(0.40, 0.50, wispy);
   body = clamp((body - erosion * (1.0 - body)) / (1.0 - erosion * (1.0 - body)), 0.0, 1.0);
-  color = vec4(pow(body, 1.35) * mix(1.0, 0.6, wispy));
+  color = vec4(pow(body, 1.15) * mix(1.0, 0.6, wispy));
 }`;
 
 // Optical depth (without the extinction factor) from every voxel towards the sun.
@@ -213,7 +215,7 @@ void main() {
     }
     depth *= stepSize;
     // Three attenuation rates stand in for successive orders of scattering.
-    float through = 0.45 * exp(-depth * 20.0) + 0.37 * exp(-depth * 7.0) + 0.18 * exp(-depth * 2.0);
+    float through = 0.45 * exp(-depth * 16.0) + 0.37 * exp(-depth * 5.5) + 0.18 * exp(-depth * 1.6);
     sum[i / 4] += light.w * through / (len * len + 0.075) * exp(-len * 0.7);
   }
   color = sum;
@@ -238,15 +240,14 @@ uniform sampler3D uSpheres, uDensity, uSunDepth, uAmbient, uFlash0, uFlash1, uFl
 uniform vec4 uFlashGain[4];
 uniform vec3 uRight, uUp, uToCamera, uSun;
 uniform vec2 uResolution, uJitter;
-uniform float uHalfHeight, uVoxel;
-uniform float uCoarseness; // 1 = full quality; larger steps for live playback
+uniform float uHalfHeight, uFineStep;
 uniform int uSample;
 out vec4 color;
 
-const float EXTINCTION = 62.0;
+const float EXTINCTION = 80.0;
 const vec3 SUN_COLOR = vec3(1.0, 0.975, 0.93) * 2.0;
 const vec3 SKY_COLOR = vec3(0.30, 0.41, 0.60) * 0.072;
-const vec3 FLASH_COLOR = vec3(0.53, 0.68, 1.0) * 0.19;
+const vec3 FLASH_COLOR = vec3(0.53, 0.68, 1.0) * 0.22;
 
 float phase(float c, float g) { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5) * 0.25; }
 
@@ -280,14 +281,14 @@ void main() {
   if (t >= end) { color = vec4(0.0); return; }
 
   float jitter = fract(dither(floor(gl_FragCoord.xy)) + float(uSample) * 0.61803399);
-  float fine = uVoxel * 1.15 * uCoarseness;
+  float fine = uFineStep;
   float c = dot(dir, uSun);
   vec3 phases = vec3(mix(phase(c, 0.55), phase(c, -0.2), 0.6), phase(c, 0.2), 0.25)
               * (1.0 - 0.36 * smoothstep(-0.1, 0.75, -c)); // the side facing the sun looks flatter and darker
 
   vec3 light = vec3(0.0);
   float through = 1.0;
-  t += jitter * 0.03;
+  t += jitter * uFineStep * 2.0; // neighbouring rays stay close together, which the GPU cache likes
   for (int i = 0; i < 420; i++) {
     if (t >= end || through < 0.006) break;
     vec3 p = origin + dir * t;
@@ -417,15 +418,25 @@ void main() {
 export const FINAL_FS = `${HEADER}${HASH}
 uniform sampler2D uImage, uBloom, uOverlay;
 uniform vec2 uTarget;
+uniform float uSharpen;
 uniform bool uShowOverlay;
 uniform int uFrame;
 out vec4 color;
-void main() {
-  vec2 uv = gl_FragCoord.xy / uTarget;
+vec3 toneMapped(vec2 uv) {
   vec3 c = texture(uImage, uv).rgb + texture(uBloom, uv).rgb * 0.03;
   c = 1.0 - exp(-c * 1.15);
   c = pow(c, vec3(1.0 / 2.2));
-  c = mix(c, c * c * (3.0 - 2.0 * c), 0.35);
+  return mix(c, c * c * (3.0 - 2.0 * c), 0.35);
+}
+void main() {
+  vec2 uv = gl_FragCoord.xy / uTarget;
+  vec3 c = toneMapped(uv);
+  // Unsharp mask on brightness. The limit keeps dark rims from forming around the lightning.
+  vec2 reach = vec2(max(1.0, uTarget.y / 1440.0)) / uTarget;
+  vec3 around = vec3(0.0);
+  for (int i = 0; i < 8; i++) around += toneMapped(uv + reach * 1.4 * vec2(cos(float(i) * 0.7854), sin(float(i) * 0.7854)));
+  float detail = dot(c - around / 8.0, vec3(0.2126, 0.7152, 0.0722));
+  c = max(c * (1.0 + clamp(detail * uSharpen, -0.04, 0.04) / max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.05)), 0.0);
   if (uShowOverlay) {
     vec4 line = texture(uOverlay, vec2(uv.x, 1.0 - uv.y));
     c = c * (1.0 - line.a) + line.rgb;

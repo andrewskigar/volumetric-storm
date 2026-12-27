@@ -6,12 +6,18 @@ import { DURATION, SUN_DIR, camera, cloudShape, strikeState, strikes } from './s
 import { drawAxes } from './axes.js';
 
 const BLOOM_LEVELS = 7;
+// Voxels along each side of the cloud. Exports use the finer grid; playback needs the faster one.
+export const PREVIEW_GRID = 640;
+export const EXPORT_GRID = 1024;
+const SUN_SIZE = 448;
+const FINE_STEP = 0.0036; // distance between samples inside the cloud
+const SHARPEN = 0.9;
 const NOISE_SIZE = 128;
 const SPHERES_SIZE = 256;
 const AMBIENT_SIZE = 128;
 const FLASH_SIZE = 144;
 
-export function createRenderer(canvas, { densitySize = 640, sunSize = 448 } = {}) {
+export function createRenderer(canvas) {
   const gl = canvas.getContext('webgl2', {
     alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true, powerPreference: 'high-performance',
   });
@@ -46,21 +52,25 @@ export function createRenderer(canvas, { densitySize = 640, sunSize = 448 } = {}
   // -------------------------------------------------------------- baking
 
   /** Fill all volumes. Work is split into slices so the page (and GPU watchdog) stays happy. */
-  async function bake(seed, onProgress = () => {}) {
-    const voxel = 2 / densitySize;
+  async function bake(seed, { grid = PREVIEW_GRID, onProgress = () => {} } = {}) {
+    const voxel = 2 / grid;
     const { spheres, shelfHeight, noiseOffset } = cloudShape(seed);
     const sphereVao = createInstancedVao(gl, spheres, [4]);
     volumes ??= {
       uNoise: createVolume(gl, NOISE_SIZE, gl.RGBA8, 1, gl.REPEAT),
       uSpheres: createVolume(gl, SPHERES_SIZE, gl.R16F),
-      uDensity: createVolume(gl, densitySize, gl.R8, 5),
-      uSunDepth: createVolume(gl, sunSize, gl.R16F),
+      uDensity: createVolume(gl, grid, gl.R8, 5),
+      uSunDepth: createVolume(gl, SUN_SIZE, gl.R16F),
       uAmbient: createVolume(gl, AMBIENT_SIZE, gl.RG8),
       uFlash0: createVolume(gl, FLASH_SIZE, gl.RGBA16F),
       uFlash1: createVolume(gl, FLASH_SIZE, gl.RGBA16F),
       uFlash2: createVolume(gl, FLASH_SIZE, gl.RGBA16F),
       uFlash3: createVolume(gl, FLASH_SIZE, gl.RGBA16F),
     };
+    if (volumes.uDensity.size !== grid) {
+      gl.deleteTexture(volumes.uDensity.texture);
+      volumes.uDensity = createVolume(gl, grid, gl.R8, 5);
+    }
     const { uNoise, uSpheres, uDensity, uSunDepth, uAmbient } = volumes;
     const flashes = [0, 1, 2, 3].map((i) => ({
       volume: volumes[`uFlash${i}`],
@@ -160,8 +170,8 @@ export function createRenderer(canvas, { densitySize = 640, sunSize = 448 } = {}
     gl.blendEquation(gl.FUNC_ADD);
     gl.blendFunc(gl.ONE, gl.ONE);
     useProgram(program.march, {
-      ...viewUniforms(), ...volumes, uSun: SUN_DIR, uVoxel: 2 / densitySize, uFlashGain: gains,
-      uJitter: [halton(n + 1, 2) - 0.5, halton(n + 1, 3) - 0.5], uSample: n, uCoarseness: frame.coarseness,
+      ...viewUniforms(), ...volumes, uSun: SUN_DIR, uFlashGain: gains,
+      uJitter: [halton(n + 1, 2) - 0.5, halton(n + 1, 3) - 0.5], uSample: n, uFineStep: FINE_STEP * frame.coarseness,
     });
     drawFullscreen();
     gl.disable(gl.BLEND);
@@ -181,6 +191,7 @@ export function createRenderer(canvas, { densitySize = 640, sunSize = 448 } = {}
     pass(program.final, { width: targets.width, height: targets.height }, {
       uImage: image, uBloom: bloom[0], uOverlay: overlay, uShowOverlay: frame.axes ? 1 : 0,
       uFrame: Math.round(frame.time * 60),
+      uSharpen: SHARPEN * Math.min(1, (frame.samples - 1) / 5), // a single noisy sample is left alone
     });
   }
 

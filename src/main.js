@@ -1,5 +1,5 @@
 import { saveStill, saveVideo } from './export.js';
-import { createRenderer } from './renderer.js';
+import { EXPORT_GRID, PREVIEW_GRID, createRenderer } from './renderer.js';
 import { DEFAULT_SEED, DURATION, strikes } from './storm.js';
 
 const FPS = 60;
@@ -24,7 +24,7 @@ try {
 
 async function start() {
   const renderer = createRenderer(canvas);
-  await bakeCloud(renderer);
+  await bakeCloud(renderer, headless ? EXPORT_GRID : PREVIEW_GRID);
 
   if (headless) {
     window.storm = {
@@ -40,11 +40,24 @@ async function start() {
   runPreview(renderer);
 }
 
-function bakeCloud(renderer) {
+function bakeCloud(renderer, grid) {
   $('seed').value = state.seed;
-  return renderer.bake(state.seed, (fraction, label) => {
-    $('status').textContent = `Building cloud ${state.seed}: ${label} ${Math.round(fraction * 100)}%`;
+  return renderer.bake(state.seed, {
+    grid,
+    onProgress: (fraction, label) => {
+      $('status').textContent = `Building cloud ${state.seed}: ${label} ${Math.round(fraction * 100)}%`;
+    },
   });
+}
+
+/** Exports use a finer cloud than the preview, which returns afterwards even if the export fails. */
+async function withFineCloud(renderer, action) {
+  try {
+    await bakeCloud(renderer, EXPORT_GRID);
+    return await action();
+  } finally {
+    await bakeCloud(renderer, PREVIEW_GRID);
+  }
 }
 
 function parseSeed(text) {
@@ -153,20 +166,22 @@ function bindControls(renderer) {
   const still = () => run(() => {
     setPlaying(false);
     const [width, height] = $('size').value.split('x').map(Number);
-    $('status').textContent = 'Rendering still…';
-    return saveStill(renderer, canvas, viewOptions(width, height));
+    return withFineCloud(renderer, () => {
+      $('status').textContent = 'Rendering still…';
+      return saveStill(renderer, canvas, viewOptions(width, height));
+    });
   });
-  const video = () => run((signal) => saveVideo(renderer, canvas, {
+  const video = () => run((signal) => withFineCloud(renderer, () => saveVideo(renderer, canvas, {
     ...viewOptions(2560, 1440), fps: FPS, signal,
     onProgress: (fraction, done, total) => { $('status').textContent = `Rendering video: frame ${done} of ${total}`; },
-  }));
+  })));
 
   const changeSeed = (seed) => {
     if (state.exporting) return;
     state.seed = seed;
     query.set('seed', seed);
     history.replaceState(null, '', `?${query}`);
-    run(() => bakeCloud(renderer));
+    run(() => bakeCloud(renderer, PREVIEW_GRID));
   };
 
   $('play').onclick = () => setPlaying(!state.playing);

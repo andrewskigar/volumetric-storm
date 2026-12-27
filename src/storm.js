@@ -2,16 +2,55 @@
 // Everything here is a pure function of a seed and the time, so any frame can be reproduced exactly.
 // World space is the box [-1,1]^3, y up.
 
-export const DURATION = 20; // seconds; every motion is periodic over this, so the video loops
+const ORBIT = 20; // seconds for one turn around the cloud, which is also the length of the full video
 export const SUN_DIR = normalize([-0.46, 0.86, -0.12]);
 
 const TAU = Math.PI * 2;
 const CAMERA_ELEVATION = 0.342; // radians, ~19.6 degrees
 const CAMERA_START_AZIMUTH = Math.PI / 4;
+export const LOOP_RANGE = [3, 15]; // seconds
+const LOOP_SWAY = 0.16; // radians to either side
 const HALF_VIEW_HEIGHT = 1.494; // world units from screen centre to top edge at zoom 1
 
-export function camera(time, zoom = 1) {
-  const azimuth = CAMERA_START_AZIMUTH + (TAU * time) / DURATION;
+const orbitAzimuth = (time) => CAMERA_START_AZIMUTH + (TAU * time) / ORBIT;
+
+/**
+ * Everything that changes over time. Each motion ends exactly where it began, so the video loops.
+ * Without options the camera circles the storm once. With `loop` (whole seconds, see LOOP_RANGE) it sways
+ * around the direction that the full video shows at `view` seconds, and a shorter lightning schedule is used.
+ */
+export function createScene({ loop, view = 5.1 } = {}) {
+  const duration = loop ?? ORBIT;
+  const azimuthAt = loop
+    ? (time) => orbitAzimuth(view) + LOOP_SWAY * Math.sin((TAU * time) / loop)
+    : orbitAzimuth;
+  return {
+    duration,
+    strikes: createStrikes(loop ? loopSchedule(loop) : STRIKES, azimuthAt),
+    camera: (time, zoom) => camera(azimuthAt(time), zoom),
+    strikeState: (strike, time) => strikeState(strike, time, duration),
+    motion: loop ? (time) => loopMotion(time, loop) : orbitMotion,
+  };
+}
+
+// Offsets into the tiling noise. The full video slides by whole periods of the noise...
+function orbitMotion(time) {
+  const phase = time / ORBIT;
+  return { uSlowDrift: [0, -phase, 0], uQuickDrift: [phase, -2 * phase, 0], uRainFall: 9 * phase, uWispDrift: phase };
+}
+
+// ...which would look rushed in a few seconds, so short loops drift in a circle at the same speed.
+function loopMotion(time, loop) {
+  const angle = (TAU * time) / loop;
+  const radius = loop / ORBIT / TAU;
+  const [x, y] = [radius * Math.cos(angle), radius * Math.sin(angle)];
+  return {
+    uSlowDrift: [x, y, 0], uQuickDrift: [2.2 * y, 2.2 * x, 0],
+    uRainFall: (Math.max(1, Math.round((9 * loop) / ORBIT)) * time) / loop, uWispDrift: y,
+  };
+}
+
+function camera(azimuth, zoom = 1) {
   const [sa, ca] = [Math.sin(azimuth), Math.cos(azimuth)];
   const [se, ce] = [Math.sin(CAMERA_ELEVATION), Math.cos(CAMERA_ELEVATION)];
   return {
@@ -142,6 +181,20 @@ const STRIKES = [
   { time: 19.46, side: 0.35, radius: 0.3, y: 0.2, power: 0.7 },
 ];
 
+// Short loops: one strike to the ground and two flashes inside the cloud for about every five seconds.
+function loopSchedule(loop) {
+  const rounds = Math.max(1, Math.round(loop / 5));
+  const length = loop / rounds;
+  return Array.from({ length: rounds }, (_, i) => {
+    const flip = i % 2 ? -1 : 1; // alternate sides
+    return [
+      { time: (i + 0.16) * length, side: 0.62 * flip, radius: 0.47, y: -0.2, power: 1.15, bolt: true },
+      { time: (i + 0.5) * length, side: -0.8 * flip, radius: 0.4, y: 0.02, power: 0.7 },
+      { time: (i + 0.74) * length, side: 0.3 * flip, radius: 0.3, y: 0.2, power: 0.6 },
+    ];
+  }).flat();
+}
+
 const CLOUD_BASE = -0.4;
 const GROUND = -0.98;
 
@@ -154,9 +207,9 @@ const CHANNELS = [
   { gain: 0.08, detail: 4, forks: [0, 0] },
 ];
 
-export const strikes = STRIKES.map((spec, index) => {
+const createStrikes = (schedule, azimuthAt) => schedule.map((spec, index) => {
   const rnd = random(100 + index * 17);
-  const angle = camera(spec.time).azimuth + spec.side;
+  const angle = azimuthAt(spec.time) + spec.side;
   const source = [Math.sin(angle) * spec.radius, spec.y, Math.cos(angle) * spec.radius];
   const pulses = [
     { at: 0, gain: 1 },
@@ -169,11 +222,9 @@ export const strikes = STRIKES.map((spec, index) => {
 }).sort((a, b) => a.time - b.time);
 
 /** Brightness of strike `s` at `time`: glow lights the cloud, bolt is the visible channel. */
-export function strikeState(s, time) {
-  let age = (time - s.time) % DURATION;
-  if (age < -DURATION / 2) age += DURATION;
-  if (age > DURATION / 2) age -= DURATION;
-  if (age < 0 || age > 2) return { glow: 0, bolt: 0, reach: 0 };
+function strikeState(s, time, duration) {
+  const age = (((time - s.time) % duration) + duration) % duration;
+  if (age > 2) return { glow: 0, bolt: 0, reach: 0 };
   let glow = 0;
   let bolt = 0;
   for (const { at, gain } of s.pulses) {

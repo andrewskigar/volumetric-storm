@@ -2,7 +2,7 @@
 // then produce any frame, progressively refined by the number of accumulated samples.
 
 import * as glsl from './shaders.js';
-import { DURATION, SUN_DIR, camera, cloudShape, strikeState, strikes } from './storm.js';
+import { SUN_DIR, cloudShape, createScene } from './storm.js';
 import { drawAxes } from './axes.js';
 
 const BLOOM_LEVELS = 7;
@@ -17,7 +17,8 @@ const SPHERES_SIZE = 256;
 const AMBIENT_SIZE = 128;
 const FLASH_SIZE = 144;
 
-export function createRenderer(canvas) {
+export function createRenderer(canvas, scene = createScene()) {
+  const { duration, strikes } = scene;
   const gl = canvas.getContext('webgl2', {
     alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true, powerPreference: 'high-performance',
   });
@@ -120,11 +121,11 @@ export function createRenderer(canvas) {
   /** Start a new frame. Follow with accumulate() one or more times, then present(). */
   function begin({ time, width, height, zoom = 1, axes = false, coarseness = 1 }) {
     if (targets?.width !== width || targets?.height !== height) resize(width, height);
-    const wrapped = ((time % DURATION) + DURATION) % DURATION;
+    const wrapped = ((time % duration) + duration) % duration;
     frame = {
       time: wrapped, axes, zoom, coarseness, samples: 0,
-      view: camera(wrapped, zoom),
-      states: strikes.map((s) => strikeState(s, wrapped)),
+      view: scene.camera(wrapped, zoom),
+      states: strikes.map((s) => scene.strikeState(s, wrapped)),
     };
     bindTarget(targets.sum);
     gl.clearColor(0, 0, 0, 0);
@@ -136,7 +137,8 @@ export function createRenderer(canvas) {
     const { view, time } = frame;
     return {
       uRight: view.right, uUp: view.up, uToCamera: view.toCamera, uHalfHeight: view.halfHeight,
-      uResolution: [targets.width, targets.height], uPhase: time / DURATION, uNoise: volumes.uNoise,
+      uResolution: [targets.width, targets.height], uNoise: volumes.uNoise,
+      ...scene.motion(time),
     };
   }
 
@@ -295,7 +297,7 @@ export function createRenderer(canvas) {
     });
   }
 
-  return { bake, begin, accumulate, present, render, gpuIdle, get samples() { return frame?.samples ?? 0; } };
+  return { duration, bake, begin, accumulate, present, render, gpuIdle, get samples() { return frame?.samples ?? 0; } };
 }
 
 function flashLights(group) {

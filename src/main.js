@@ -1,17 +1,20 @@
 import { saveStill, saveVideo } from './export.js';
 import { EXPORT_GRID, PREVIEW_GRID, createRenderer } from './renderer.js';
-import { DEFAULT_SEED, DURATION, strikes } from './storm.js';
+import { DEFAULT_SEED, LOOP_RANGE, createScene } from './storm.js';
 
 const FPS = 60;
-const FRAMES = DURATION * FPS;
 const REFINED_SAMPLES = 48; // a paused frame keeps improving up to this many samples
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('view');
 const query = new URLSearchParams(location.search);
 const headless = query.has('headless');
+const loop = parseLoop(query.get('loop'));
+const scene = createScene({ loop, view: Number(query.get('view') ?? 5.1) });
+const { duration, strikes } = scene;
+const FRAMES = duration * FPS;
 
-const state = { frame: Math.round(15.2 * FPS), playing: true, axes: false, zoom: 1, seed: parseSeed(query.get('seed')) ?? DEFAULT_SEED, dirty: true, exporting: null };
+const state = { frame: loop ? 0 : Math.round(15.2 * FPS), playing: true, axes: false, zoom: 1, seed: parseSeed(query.get('seed')) ?? DEFAULT_SEED, dirty: true, exporting: null };
 
 try {
   await start();
@@ -23,14 +26,14 @@ try {
 }
 
 async function start() {
-  const renderer = createRenderer(canvas);
+  const renderer = createRenderer(canvas, scene);
   await bakeCloud(renderer, headless ? EXPORT_GRID : PREVIEW_GRID);
 
   if (headless) {
     window.storm = {
       gpu: gpuName(canvas),
       saveStill: (options) => saveStill(renderer, canvas, { seed: state.seed, ...options }),
-      saveVideo: (options) => saveVideo(renderer, canvas, { seed: state.seed, ...options }),
+      saveVideo: (options) => saveVideo(renderer, canvas, { seed: state.seed, loop, ...options }),
     };
     return;
   }
@@ -64,6 +67,11 @@ function parseSeed(text) {
   return /^\d{1,6}$/.test(text ?? '') ? Number(text) : null;
 }
 
+function parseLoop(text) {
+  const seconds = Number(text);
+  return Number.isInteger(seconds) && seconds >= LOOP_RANGE[0] && seconds <= LOOP_RANGE[1] ? seconds : undefined;
+}
+
 // ---------------------------------------------------------------- live preview
 
 function runPreview(renderer) {
@@ -77,7 +85,7 @@ function runPreview(renderer) {
     last = now;
     if (!state.exporting) {
       if (state.playing) {
-        clock = (clock + elapsed) % DURATION;
+        clock = (clock + elapsed) % duration;
         state.frame = Math.floor(clock * FPS) % FRAMES;
         slow = slow * 0.95 + (elapsed > 0.024 ? 0.05 : 0);
         if (slow > 0.6 && scale > 0.4) { scale -= 0.125; slow = 0; }
@@ -118,6 +126,7 @@ function showFrame() {
 function bindControls(renderer) {
   $('scrub').max = FRAMES - 1;
   $('frame').max = FRAMES - 1;
+  $('video').textContent = `Export ${duration} s video`;
   $('marks').append(...strikes.map((s) => {
     const mark = document.createElement('option');
     mark.value = Math.round((s.time + 0.05) * FPS);
@@ -172,7 +181,7 @@ function bindControls(renderer) {
     });
   });
   const video = () => run((signal) => withFineCloud(renderer, () => saveVideo(renderer, canvas, {
-    ...viewOptions(2560, 1440), fps: FPS, signal,
+    ...viewOptions(2560, 1440), fps: FPS, loop, signal,
     onProgress: (fraction, done, total) => { $('status').textContent = `Rendering video: frame ${done} of ${total}`; },
   })));
 

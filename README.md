@@ -48,7 +48,8 @@ Without flags you get a 2560x1440 still at 15.2 s, or a 2560x1440 video at 60 fp
 
 | Flag | Used by | Default | Meaning |
 | --- | --- | --- | --- |
-| `--time` | still | `15.2` | moment in seconds, 0 to 20; separate several with commas |
+| `--time` | still, `--loop` | `15.2` | moment in seconds, 0 to 20; separate several with commas |
+| `--loop` | video | off | make a short looping video of 3 to 15 whole seconds |
 | `--seed` | both | `8` | cloud shape, 0 to 999999 |
 | `--size` | both | `2560x1440` | width x height in pixels |
 | `--zoom` | both | `1` | above 1 is closer, below 1 is further away |
@@ -64,6 +65,17 @@ Without flags you get a 2560x1440 still at 15.2 s, or a 2560x1440 video at 60 fp
     npm run still -- --time "2.16,5.1,16.94"
 
 The page shows a frame number: divide it by 60 to get the time (frame 306 is 5.1 s).
+
+### `--loop`
+
+    npm run render -- --loop 5
+    npm run render -- --loop 10 --seed 42
+    npm run render -- --loop 5 --time 16.94
+
+Instead of circling the cloud, the camera sways gently and ends where it began. There is one strike to the ground
+and two flashes inside the cloud for about every 5 seconds. `--time` picks the side you look from: the one the full
+video shows at that moment (5.1 s if left out). To preview it on the page, open
+http://localhost:5173/?loop=5&view=16.94.
 
 ### `--seed`
 
@@ -143,6 +155,19 @@ phone, use its screen resolution as width x height.
 
 On the page: pause on a frame you like, set Zoom to about 0.75, choose the phone under "Still size" and press
 Save still. The preview stays widescreen; only the saved picture is upright.
+
+### Moving wallpaper
+
+A 5 second loop for a Galaxy S25, for any cloud:
+
+    npm run render -- --loop 5 --size 1080x2340 --zoom 0.75
+    npm run render -- --loop 5 --size 1080x2340 --zoom 0.75 --seed 12
+
+Copy the MP4 to the phone, touch and hold the home screen, then choose Wallpaper and style, Change wallpapers,
+Gallery. Pick the video, then the lock screen, home screen or both. Keep videos under 15 seconds and 100 MB:
+Samsung gives those limits for older Galaxy phones.
+
+### Setting a still
 
 Copy the PNG from `output/` to the phone, open it in Gallery and choose "Set as wallpaper" from the menu.
 

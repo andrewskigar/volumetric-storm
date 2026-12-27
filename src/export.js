@@ -4,7 +4,6 @@
 import {
   BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality,
 } from '/vendor/mediabunny.mjs';
-import { DURATION } from './storm.js';
 
 export async function saveStill(renderer, canvas, { samples = 48, name, seed, ...view }) {
   await renderer.render(view, samples);
@@ -12,11 +11,11 @@ export async function saveStill(renderer, canvas, { samples = 48, name, seed, ..
   return upload(name ?? `storm-seed${seed}-${label(view)}.png`, blob);
 }
 
-export async function saveVideo(renderer, canvas, { fps = 60, samples = 6, megabits = 40, name, seed, onProgress = () => {}, signal, ...view }) {
+export async function saveVideo(renderer, canvas, { fps = 60, samples = 6, megabits = 40, name, seed, loop, onProgress = () => {}, signal, ...view }) {
   const encoding = await pickEncoding(view.width, view.height, fps, megabits * 1e6);
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
   let source = null;
-  const frames = Math.round(DURATION * fps);
+  const frames = Math.round(renderer.duration * fps);
   for (let i = 0; i < frames; i++) {
     if (signal?.aborted) {
       await output.cancel();
@@ -33,7 +32,7 @@ export async function saveVideo(renderer, canvas, { fps = 60, samples = 6, megab
   }
   await output.finalize();
   const blob = new Blob([output.target.buffer], { type: 'video/mp4' });
-  return upload(name ?? `storm-seed${seed}-${view.height}p${fps}${variant(view)}.mp4`, blob);
+  return upload(name ?? `storm-seed${seed}${loop ? `-loop${loop}s` : ''}-${view.height}p${fps}${variant(view)}.mp4`, blob);
 }
 
 /** H.264 plays everywhere, but its level must be raised by hand for large frames at high rates. */

@@ -227,10 +227,10 @@ void main() {
 // number of periods per loop, so the end of the video meets its start.
 const CHURN = `
 uniform sampler3D uNoise;
-uniform float uPhase; // 0..1 over the loop
+uniform vec3 uSlowDrift, uQuickDrift;
 vec3 churn(vec3 p) {
-  vec3 slow = textureLod(uNoise, p * 0.45 + vec3(0.0, -uPhase, 0.0), 0.0).rgb - 0.5;
-  vec3 quick = textureLod(uNoise, p * 1.3 + vec3(uPhase, -2.0 * uPhase, 0.0), 0.0).gbr - 0.5;
+  vec3 slow = textureLod(uNoise, p * 0.45 + uSlowDrift, 0.0).rgb - 0.5;
+  vec3 quick = textureLod(uNoise, p * 1.3 + uQuickDrift, 0.0).gbr - 0.5;
   return p + slow * 0.055 + quick * 0.014;
 }
 `;
@@ -240,7 +240,7 @@ uniform sampler3D uSpheres, uDensity, uSunDepth, uAmbient, uFlash0, uFlash1, uFl
 uniform vec4 uFlashGain[4];
 uniform vec3 uRight, uUp, uToCamera, uSun;
 uniform vec2 uResolution, uJitter;
-uniform float uHalfHeight, uFineStep;
+uniform float uHalfHeight, uFineStep, uRainFall, uWispDrift;
 uniform int uSample;
 out vec4 color;
 
@@ -260,10 +260,10 @@ float rainDensity(vec3 p) {
   float narrow = textureLod(uNoise, vec3(q * 1.9, 0.71), 0.0).g;
   float curtain = smoothstep(0.41, 0.62, broad * 0.45 + narrow * 0.55);
   float footprint = 1.0 - smoothstep(0.26, 0.66, length(q) + (broad - 0.5) * 0.45);
-  float falling = textureLod(uNoise, vec3(q.x * 5.0, p.y * 0.30 + 9.0 * uPhase, q.y * 5.0), 0.0).a;
+  float falling = textureLod(uNoise, vec3(q.x * 5.0, p.y * 0.30 + uRainFall, q.y * 5.0), 0.0).a;
   float fade = smoothstep(-1.0, -0.5, p.y - (narrow - 0.5) * 0.5);
   float rain = curtain * (0.55 + 0.9 * falling) * fade;
-  float wisps = textureLod(uNoise, vec3(p.x * 0.8 + uPhase, p.y * 2.4, p.z * 0.8), 0.0).b;
+  float wisps = textureLod(uNoise, vec3(p.x * 0.8 + uWispDrift, p.y * 2.4, p.z * 0.8), 0.0).b;
   float mist = smoothstep(0.47, 0.75, wisps) * exp(-pow((p.y + 0.84) / 0.09, 2.0)) * 0.55;
   return below * footprint * (rain + mist) * 1.9;
 }

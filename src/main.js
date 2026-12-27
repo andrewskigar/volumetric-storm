@@ -1,20 +1,34 @@
 import { saveStill, saveVideo } from './export.js';
-import { EXPORT_GRID, PREVIEW_GRID, createRenderer } from './renderer.js';
-import { DEFAULT_SEED, LOOP_RANGE, createScene } from './storm.js';
+import { SHIFT_RANGE, fitPixels, layoutOf, parseSize } from './layout.js';
+import { QUALITY, createRenderer } from './renderer.js';
+import { DEFAULT_SEED, DEFAULT_VIEW, LOOP_RANGE, WIDTH_RANGE, createScene } from './storm.js';
 
 const FPS = 60;
+const PREVIEW_PIXELS = 1920 * 1080; // composing happens at this size at most; only exports use the full one
 const REFINED_SAMPLES = 48; // a paused frame keeps improving up to this many samples
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('view');
 const query = new URLSearchParams(location.search);
 const headless = query.has('headless');
-const loop = parseLoop(query.get('loop'));
-const scene = createScene({ loop, view: Number(query.get('view') ?? 5.1) });
-const { duration, strikes } = scene;
-const FRAMES = duration * FPS;
 
-const state = { frame: loop ? 0 : Math.round(15.2 * FPS), playing: true, axes: false, zoom: 1, seed: parseSeed(query.get('seed')) ?? DEFAULT_SEED, dirty: true, exporting: null };
+// Everything that decides what the picture looks like. It is kept in the address, so a reload or bookmark restores it.
+const size = parseSize(query.get('size')) ?? [2560, 1440];
+const layout = layoutOf(size);
+const state = {
+  seed: parseSeed(query.get('seed')) ?? DEFAULT_SEED,
+  size,
+  zoom: numberFrom('zoom', [0.1, 10]) ?? layout.zoom,
+  shift: numberFrom('shift', SHIFT_RANGE) ?? 0,
+  cloudWidth: numberFrom('cloud', WIDTH_RANGE) ?? layout.cloudWidth,
+  loop: parseLoop(query.get('loop')),
+  loopView: numberFrom('view', [0, 20]) ?? DEFAULT_VIEW,
+  axes: false,
+};
+const preview = { frame: state.loop ? 0 : Math.round(15.2 * FPS), playing: true, dirty: true, exporting: null };
+let scene = null;
+
+const frameCount = () => scene.duration * FPS;
 
 try {
   await start();
@@ -26,14 +40,16 @@ try {
 }
 
 async function start() {
-  const renderer = createRenderer(canvas, scene);
-  await bakeCloud(renderer, headless ? EXPORT_GRID : PREVIEW_GRID);
+  const renderer = createRenderer(canvas);
+  const exportQuality = query.has('draft') ? QUALITY.draft : QUALITY.export;
+  await buildStorm(renderer, headless ? exportQuality : QUALITY.preview);
 
   if (headless) {
+    const { seed, cloudWidth, loop, loopView } = state;
     window.storm = {
       gpu: gpuName(canvas),
-      saveStill: (options) => saveStill(renderer, canvas, { seed: state.seed, ...options }),
-      saveVideo: (options) => saveVideo(renderer, canvas, { seed: state.seed, loop, ...options }),
+      saveStill: (options) => saveStill(renderer, canvas, { seed, cloudWidth, ...options }),
+      saveVideo: (options) => saveVideo(renderer, canvas, { seed, cloudWidth, loop, loopView, ...options }),
     };
     return;
   }
@@ -43,10 +59,11 @@ async function start() {
   runPreview(renderer);
 }
 
-function bakeCloud(renderer, grid) {
-  $('seed').value = state.seed;
-  return renderer.bake(state.seed, {
-    grid,
+/** Needed whenever the seed, cloud width or loop has changed. */
+function buildStorm(renderer, quality) {
+  scene = createScene({ loop: state.loop, view: state.loopView, width: state.cloudWidth });
+  return renderer.bake(scene, state.seed, {
+    quality,
     onProgress: (fraction, label) => {
       $('status').textContent = `Building cloud ${state.seed}: ${label} ${Math.round(fraction * 100)}%`;
     },
@@ -56,10 +73,10 @@ function bakeCloud(renderer, grid) {
 /** Exports use a finer cloud than the preview, which returns afterwards even if the export fails. */
 async function withFineCloud(renderer, action) {
   try {
-    await bakeCloud(renderer, EXPORT_GRID);
+    await buildStorm(renderer, QUALITY.export);
     return await action();
   } finally {
-    await bakeCloud(renderer, PREVIEW_GRID);
+    await buildStorm(renderer, QUALITY.preview);
   }
 }
 
@@ -72,33 +89,54 @@ function parseLoop(text) {
   return Number.isInteger(seconds) && seconds >= LOOP_RANGE[0] && seconds <= LOOP_RANGE[1] ? seconds : undefined;
 }
 
+function numberFrom(name, [min, max]) {
+  const value = Number(query.get(name) || NaN);
+  return value >= min && value <= max ? value : null;
+}
+
+function rememberInAddress() {
+  const usual = layoutOf(state.size);
+  const values = {
+    seed: state.seed !== DEFAULT_SEED && state.seed,
+    size: state.size.join('x') !== '2560x1440' && state.size.join('x'),
+    zoom: state.zoom !== usual.zoom && state.zoom,
+    shift: state.shift !== 0 && state.shift,
+    cloud: state.cloudWidth !== usual.cloudWidth && state.cloudWidth,
+    loop: state.loop ?? false,
+    view: state.loop !== undefined && state.loopView !== DEFAULT_VIEW && state.loopView,
+  };
+  const next = new URLSearchParams(Object.entries(values).filter(([, value]) => value !== false));
+  history.replaceState(null, '', next.size ? `?${next}` : location.pathname);
+}
+
 // ---------------------------------------------------------------- live preview
 
 function runPreview(renderer) {
   let last = performance.now();
-  let clock = state.frame / FPS;
-  let scale = 0.75; // of 1440p; adapts while playing
+  let clock = preview.frame / FPS;
+  let quality = 1; // share of the preview pixels; adapts while playing
   let slow = 0;
 
   const tick = async (now) => {
     const elapsed = Math.min(0.1, (now - last) / 1000);
     last = now;
-    if (!state.exporting) {
-      if (state.playing) {
-        clock = (clock + elapsed) % duration;
-        state.frame = Math.floor(clock * FPS) % FRAMES;
+    if (!preview.exporting) {
+      if (preview.playing) {
+        if (Math.floor(clock * FPS) % frameCount() !== preview.frame) clock = preview.frame / FPS; // moved from outside
+        clock = (clock + elapsed) % scene.duration;
+        preview.frame = Math.floor(clock * FPS) % frameCount();
         slow = slow * 0.95 + (elapsed > 0.024 ? 0.05 : 0);
-        if (slow > 0.6 && scale > 0.4) { scale -= 0.125; slow = 0; }
-        renderer.begin({ ...viewOptions(Math.round(2560 * scale / 2) * 2, Math.round(1440 * scale / 2) * 2), coarseness: 2.5 });
+        if (slow > 0.6 && quality > 0.3) { quality *= 0.7; slow = 0; }
+        renderer.begin({ ...viewOptions(previewSize(quality)), coarseness: 2.5 });
         renderer.accumulate();
         renderer.present();
-        state.dirty = true;
+        preview.dirty = true;
         showFrame();
       } else {
-        clock = state.frame / FPS;
-        if (state.dirty) {
-          state.dirty = false;
-          renderer.begin(viewOptions(2560, 1440));
+        clock = preview.frame / FPS;
+        if (preview.dirty) {
+          preview.dirty = false;
+          renderer.begin(viewOptions(previewSize(1)));
           showFrame();
         }
         if (renderer.samples < REFINED_SAMPLES) {
@@ -113,48 +151,79 @@ function runPreview(renderer) {
   requestAnimationFrame(tick);
 }
 
-const viewOptions = (width, height) => ({ time: state.frame / FPS, width, height, axes: state.axes, zoom: state.zoom, seed: state.seed });
+/** The shape of the export, no larger than it appears on this screen. */
+function previewSize(quality) {
+  const [width, height] = state.size;
+  const onScreen = Math.min(innerWidth / width, innerHeight / height) * devicePixelRatio;
+  return fitPixels(state.size, Math.min(PREVIEW_PIXELS, width * height * onScreen ** 2) * quality);
+}
+
+function viewOptions([width, height]) {
+  const { seed, zoom, shift, axes, cloudWidth } = state;
+  return { time: preview.frame / FPS, width, height, seed, zoom, shift, axes, cloudWidth };
+}
 
 function showFrame() {
-  $('scrub').value = state.frame;
-  $('readout').value = `${(state.frame / FPS).toFixed(2)} s`;
-  if (document.activeElement !== $('frame')) $('frame').value = state.frame;
+  $('scrub').value = preview.frame;
+  $('readout').value = `${(preview.frame / FPS).toFixed(2)} s`;
+  if (document.activeElement !== $('frame')) $('frame').value = preview.frame;
 }
 
 // ---------------------------------------------------------------- controls
 
-function bindControls(renderer) {
-  $('scrub').max = FRAMES - 1;
-  $('frame').max = FRAMES - 1;
-  $('video').textContent = `Export ${duration} s video`;
-  $('marks').append(...strikes.map((s) => {
+/** Bring all inputs in line with the state. */
+function showState() {
+  const { seed, zoom, shift, cloudWidth, loop } = state;
+  const lastFrame = frameCount() - 1;
+  $('scrub').max = $('frame').max = lastFrame;
+  $('marks').replaceChildren(...scene.strikes.map((s) => {
     const mark = document.createElement('option');
-    mark.value = Math.round((s.time + 0.05) * FPS);
+    mark.value = peakFrame(s);
     return mark;
   }));
+  choose($('size'), state.size.join('x'), state.size.join(' × '));
+  choose($('loop'), String(loop ?? ''), `${loop} s loop`);
+  $('seed').value = seed;
+  $('zoom').value = zoom;
+  $('shift').value = shift;
+  $('cloud').value = cloudWidth;
+  $('axes').checked = state.axes;
+  $('video').textContent = `Export ${scene.duration} s video`;
+}
+
+/** Select a value, adding it first if it came from the address and is not on the list. */
+function choose(select, value, label) {
+  if (![...select.options].some((option) => option.value === value)) select.add(new Option(label, value));
+  select.value = value;
+}
+
+function peakFrame(strike) {
+  return Math.round((strike.time + 0.05) * FPS) % frameCount();
+}
+
+function bindControls(renderer) {
+  [$('shift').min, $('shift').max] = SHIFT_RANGE;
+  [$('cloud').min, $('cloud').max] = WIDTH_RANGE;
+  showState();
 
   const setPlaying = (playing) => {
-    state.playing = playing;
+    preview.playing = playing;
     $('play').textContent = playing ? 'Pause' : 'Play';
   };
   const seek = (frame) => {
     setPlaying(false);
-    state.frame = ((Math.round(frame) % FRAMES) + FRAMES) % FRAMES;
-    state.dirty = true;
+    preview.frame = ((Math.round(frame) % frameCount()) + frameCount()) % frameCount();
+    preview.dirty = true;
     showFrame();
   };
-  const toggleAxes = (on) => {
-    state.axes = $('axes').checked = on;
-    state.dirty = true;
-  };
   const toNextStrike = () => {
-    const peaks = strikes.map((s) => Math.round((s.time + 0.05) * FPS));
-    seek(peaks.find((f) => f > state.frame) ?? peaks[0]);
+    const peaks = scene.strikes.map(peakFrame).sort((a, b) => a - b);
+    seek(peaks.find((f) => f > preview.frame) ?? peaks[0]);
   };
   // Runs something that needs the renderer to itself, with the preview paused.
   const run = async (action) => {
     const abort = new AbortController();
-    state.exporting = abort;
+    preview.exporting = abort;
     document.body.classList.add('exporting');
     try {
       const saved = await action(abort.signal);
@@ -167,62 +236,84 @@ function bindControls(renderer) {
     } catch (error) {
       $('status').textContent = error.name === 'AbortError' ? 'Export cancelled.' : error.message;
     } finally {
-      state.exporting = null;
-      state.dirty = true;
+      preview.exporting = null;
+      preview.dirty = true;
       document.body.classList.remove('exporting');
     }
   };
   const still = () => run(() => {
     setPlaying(false);
-    const [width, height] = $('size').value.split('x').map(Number);
     return withFineCloud(renderer, () => {
       $('status').textContent = 'Rendering still…';
-      return saveStill(renderer, canvas, viewOptions(width, height));
+      return saveStill(renderer, canvas, viewOptions(state.size));
     });
   });
   const video = () => run((signal) => withFineCloud(renderer, () => saveVideo(renderer, canvas, {
-    ...viewOptions(2560, 1440), fps: FPS, loop, signal,
+    ...viewOptions(state.size), fps: FPS, loop: state.loop, loopView: state.loopView, signal,
     onProgress: (fraction, done, total) => { $('status').textContent = `Rendering video: frame ${done} of ${total}`; },
   })));
 
-  const changeSeed = (seed) => {
-    if (state.exporting) return;
-    state.seed = seed;
-    query.set('seed', seed);
-    history.replaceState(null, '', `?${query}`);
-    run(() => bakeCloud(renderer, PREVIEW_GRID));
+  /** Change part of the state. Only a different cloud or lightning schedule takes time to build. */
+  const change = async (changes) => {
+    if (preview.exporting) return;
+    const rebuild = ['seed', 'cloudWidth', 'loop'].some((key) => key in changes && changes[key] !== state[key]);
+    Object.assign(state, changes);
+    rememberInAddress();
+    if (rebuild) await run(() => buildStorm(renderer, QUALITY.preview));
+    preview.frame %= frameCount();
+    preview.dirty = true;
+    showState();
+    showFrame();
+  };
+  const changeSize = (next) => {
+    const usual = layoutOf(next);
+    change({ size: next, ...(usual === layoutOf(state.size) ? {} : { zoom: usual.zoom, cloudWidth: usual.cloudWidth, shift: 0 }) });
+  };
+  const changeLoop = async (loop) => {
+    if (loop === state.loop) return;
+    // A loop looks from the side that is on screen now; the full video resumes from there.
+    const loopView = state.loop ? state.loopView : Number((preview.frame / FPS).toFixed(2));
+    await change({ loop, loopView });
+    seek(loop ? 0 : loopView * FPS);
+    setPlaying(true);
   };
 
-  $('play').onclick = () => setPlaying(!state.playing);
+  $('play').onclick = () => setPlaying(!preview.playing);
   $('strike').onclick = toNextStrike;
   $('scrub').oninput = (e) => seek(e.target.valueAsNumber);
   $('frame').onchange = (e) => { if (Number.isFinite(e.target.valueAsNumber)) seek(e.target.valueAsNumber); };
-  $('axes').onchange = (e) => toggleAxes(e.target.checked);
-  $('zoom').oninput = (e) => { state.zoom = e.target.valueAsNumber; state.dirty = true; };
+  $('axes').onchange = (e) => change({ axes: e.target.checked });
+  $('zoom').oninput = (e) => change({ zoom: e.target.valueAsNumber });
+  $('shift').oninput = (e) => change({ shift: e.target.valueAsNumber });
+  $('cloud').onchange = (e) => change({ cloudWidth: e.target.valueAsNumber });
+  $('size').onchange = (e) => changeSize(parseSize(e.target.value));
+  $('loop').onchange = (e) => changeLoop(parseLoop(e.target.value));
   $('seed').onchange = (e) => {
     const seed = parseSeed(e.target.value);
     if (seed === null) e.target.value = state.seed;
-    else changeSeed(seed);
+    else change({ seed });
   };
-  $('random').onclick = () => changeSeed(Math.floor(Math.random() * 100000));
+  $('random').onclick = () => change({ seed: Math.floor(Math.random() * 100000) });
   $('still').onclick = still;
   $('video').onclick = video;
-  $('cancel').onclick = () => state.exporting?.abort();
+  $('cancel').onclick = () => preview.exporting?.abort();
+  addEventListener('resize', () => { preview.dirty = true; });
 
   addEventListener('keydown', (e) => {
-    if (state.exporting || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input[type=number], select')) return;
+    if (preview.exporting || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input[type=number], select')) return;
     const actions = {
-      ' ': () => setPlaying(!state.playing),
-      ArrowLeft: () => seek(state.frame - (e.shiftKey ? 10 : 1)),
-      ArrowRight: () => seek(state.frame + (e.shiftKey ? 10 : 1)),
+      ' ': () => setPlaying(!preview.playing),
+      ArrowLeft: () => seek(preview.frame - (e.shiftKey ? 10 : 1)),
+      ArrowRight: () => seek(preview.frame + (e.shiftKey ? 10 : 1)),
       n: toNextStrike,
-      a: () => toggleAxes(!state.axes),
+      a: () => change({ axes: !state.axes }),
       s: still,
       r: () => $('random').click(),
       h: () => document.body.classList.toggle('bare'),
     };
     const action = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    if (!action || (e.key === ' ' && e.target.matches('button, input[type=checkbox]')) || (e.key.startsWith('Arrow') && e.target.id === 'zoom')) return;
+    const onSlider = e.target.matches('input[type=range]:not(#scrub)');
+    if (!action || (e.key === ' ' && e.target.matches('button, input[type=checkbox]')) || (e.key.startsWith('Arrow') && onSlider)) return;
     e.preventDefault();
     action();
   });

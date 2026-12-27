@@ -1,20 +1,22 @@
 // The optional measuring box: silhouette edges with ticks and labels, plus the far corner tripod.
 
-const CORNERS = [-1, 1].flatMap((x) => [-1, 1].flatMap((y) => [-1, 1].map((z) => [x, y, z])));
 const AXES = ['X', 'Y', 'Z'];
 
-export function drawAxes(canvas, width, height, view) {
+/** `breadth` is the width of the storm: the box is that much wider than it is high. */
+export function drawAxes(canvas, width, height, view, breadth) {
+  const sides = [-breadth, breadth];
+  const corners = sides.flatMap((x) => [-1, 1].flatMap((y) => sides.map((z) => [x, y, z])));
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   const unit = height / 1440;
   const scale = height / 2 / view.halfHeight;
-  const project = (p) => [width / 2 + dot(p, view.right) * scale, height / 2 - dot(p, view.up) * scale];
+  const project = (p) => [width / 2 + dot(p, view.right) * scale, height / 2 - (dot(p, view.up) + view.offset) * scale];
 
   // In an orthographic view the nearest and farthest corners fall inside the outline.
-  const byDepth = CORNERS.toSorted((a, b) => dot(a, view.toCamera) - dot(b, view.toCamera));
+  const byDepth = corners.toSorted((a, b) => dot(a, view.toCamera) - dot(b, view.toCamera));
   const [far, near] = [byDepth[0], byDepth.at(-1)];
-  const centre = [width / 2, height / 2];
+  const centre = project([0, 0, 0]);
 
   const line = (a, b, thickness, alpha) => {
     ctx.strokeStyle = `rgb(255 255 255 / ${alpha})`;
@@ -29,7 +31,7 @@ export function drawAxes(canvas, width, height, view) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  for (const corner of CORNERS) {
+  for (const corner of corners) {
     AXES.forEach((name, axis) => {
       const other = corner.with(axis, -corner[axis]);
       const [a, b] = [project(corner), project(other)];

@@ -4,6 +4,8 @@
 import {
   BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality,
 } from '/vendor/mediabunny.mjs';
+import { layoutOf } from './layout.js';
+import { DEFAULT_VIEW } from './storm.js';
 
 export async function saveStill(renderer, canvas, { samples = 48, name, seed, ...view }) {
   await renderer.render(view, samples);
@@ -11,7 +13,7 @@ export async function saveStill(renderer, canvas, { samples = 48, name, seed, ..
   return upload(name ?? `storm-seed${seed}-${label(view)}.png`, blob);
 }
 
-export async function saveVideo(renderer, canvas, { fps = 60, samples = 6, megabits = 40, name, seed, loop, onProgress = () => {}, signal, ...view }) {
+export async function saveVideo(renderer, canvas, { fps = 60, samples = 6, megabits = 40, name, seed, loop, loopView = DEFAULT_VIEW, onProgress = () => {}, signal, ...view }) {
   const encoding = await pickEncoding(view.width, view.height, fps, megabits * 1e6);
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
   let source = null;
@@ -31,8 +33,9 @@ export async function saveVideo(renderer, canvas, { fps = 60, samples = 6, megab
     onProgress((i + 1) / frames, i + 1, frames);
   }
   await output.finalize();
+  const loopLabel = `-loop${loop}s${loopView === DEFAULT_VIEW ? '' : `-view${loopView}`}`;
   const blob = new Blob([output.target.buffer], { type: 'video/mp4' });
-  return upload(name ?? `storm-seed${seed}${loop ? `-loop${loop}s` : ''}-${view.height}p${fps}${variant(view)}.mp4`, blob);
+  return upload(name ?? `storm-seed${seed}${loop ? loopLabel : ''}-${view.height}p${fps}${variant(view)}.mp4`, blob);
 }
 
 /** H.264 plays everywhere, but its level must be raised by hand for large frames at high rates. */
@@ -46,7 +49,17 @@ async function pickEncoding(width, height, framerate, bitrate) {
   throw new Error(`This browser cannot encode H.264 at ${width}x${height}, ${framerate} fps. Use a recent Chrome or Edge.`);
 }
 
-const variant = ({ axes, zoom = 1 }) => `${zoom === 1 ? '' : `-zoom${zoom}`}${axes ? '-axes' : ''}`;
+/** The settings that are not at their usual value. cloudWidth and draft are only passed along for the name. */
+function variant({ width, height, axes, zoom = 1, shift = 0, cloudWidth, draft }) {
+  const percent = Math.round(shift * 100);
+  return [
+    zoom !== 1 && `-zoom${zoom}`,
+    percent !== 0 && `-${percent > 0 ? 'up' : 'down'}${Math.abs(percent)}`,
+    cloudWidth !== layoutOf([width, height]).cloudWidth && `-cloud${cloudWidth}`,
+    axes && '-axes',
+    draft && '-draft',
+  ].filter(Boolean).join('');
+}
 const label = (view) => `${view.time.toFixed(3).padStart(6, '0')}s-${view.width}x${view.height}${variant(view)}`;
 
 async function upload(name, blob) {

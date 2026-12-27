@@ -1,40 +1,69 @@
-// Command line export through the locally installed Chrome (headless, on the GPU).
-//   npm run render -- [--seed 8] [--axes] [--fps 60] [--samples 6] [--size 2560x1440] [--zoom 1]
-//   npm run render -- --loop 5 [--time 5.1]   short loop, seen from where the full video is at --time
-//   npm run still  -- --time 15.2 [--seed 8] [--axes] [--samples 64] [--size 3840x2160] [--zoom 1]
+// Command line export through the locally installed Chrome (headless, on the GPU). See the README for all flags.
+//   npm run still  -- --time 15.2 [--layout vertical] [--draft]
+//   npm run render -- [--loop 5] [--layout vertical] [--draft]
 
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import puppeteer from 'puppeteer-core';
 import { OUTPUT, startServer } from '../server.js';
-import { LOOP_RANGE } from '../src/storm.js';
+import { LAYOUTS, SHIFT_RANGE, fitPixels, layoutOf, parseSize } from '../src/layout.js';
+import { DEFAULT_SEED, DEFAULT_VIEW, LOOP_RANGE, WIDTH_RANGE } from '../src/storm.js';
 
+const DRAFT_PIXELS = 960 * 540;
+
+// "--shift -0.1" would otherwise be taken for a flag called -0.
+const args = process.argv.slice(2).join('\n').replace(/^--shift\n(?=-[\d.])/m, '--shift=').split('\n');
 const { positionals: [mode], values } = parseArgs({
+  args,
   allowPositionals: true,
   options: {
     axes: { type: 'boolean', default: false },
-    fps: { type: 'string', default: '60' },
+    'cloud-width': { type: 'string' },
+    draft: { type: 'boolean', default: false }, // small, quick and rough
+    fps: { type: 'string' },
+    layout: { type: 'string' }, // horizontal or vertical: other defaults for size, zoom and cloud width
     loop: { type: 'string' }, // length of a short looping video in whole seconds
     megabits: { type: 'string', default: '40' },
     name: { type: 'string' },
     samples: { type: 'string' },
-    seed: { type: 'string' }, // cloud shape: 0 to 999999
-    size: { type: 'string', default: '2560x1440' },
+    seed: { type: 'string', default: String(DEFAULT_SEED) }, // cloud shape: 0 to 999999
+    shift: { type: 'string', default: '0' }, // moves the picture up by this fraction of its height
+    size: { type: 'string' },
     time: { type: 'string' }, // several stills: --time 5.1,8.1
-    zoom: { type: 'string', default: '1' },
+    zoom: { type: 'string' },
   },
 });
-const [width, height] = values.size.split('x').map(Number);
+
+function fail(message) {
+  console.error(message);
+  process.exit(1);
+}
+function numberIn([min, max], flag, text) {
+  const value = Number(text);
+  if (!text.trim() || !(value >= min && value <= max)) fail(`--${flag} takes a number from ${min} to ${max}.`);
+  return value;
+}
+
+if (!['video', 'still'].includes(mode)) fail('Usage: node tools/render.js video|still [flags]. The README lists the flags.');
+if (values.layout && !Object.hasOwn(LAYOUTS, values.layout)) fail('--layout is horizontal or vertical.');
+if (!/^\d{1,6}$/.test(values.seed)) fail('--seed takes a whole number from 0 to 999999.');
+const askedSize = values.size && parseSize(values.size);
+if (askedSize === null) fail('--size looks like 2560x1440.');
+const layout = LAYOUTS[values.layout] ?? layoutOf(askedSize ?? LAYOUTS.horizontal.size);
+const size = askedSize ?? layout.size;
 const loop = mode === 'video' && values.loop !== undefined ? Number(values.loop) : null;
 if (loop !== null && !(Number.isInteger(loop) && loop >= LOOP_RANGE[0] && loop <= LOOP_RANGE[1])) {
-  console.error(`--loop takes whole seconds from ${LOOP_RANGE[0]} to ${LOOP_RANGE[1]}. Leave it out for the full 20 second video.`);
-  process.exit(1);
+  fail(`--loop takes whole seconds from ${LOOP_RANGE[0]} to ${LOOP_RANGE[1]}. Leave it out for the full 20 second video.`);
 }
-if (!['video', 'still'].includes(mode) || !/^\d{1,6}$/.test(values.seed ?? '0') || !(width > 0 && height > 0)) {
-  console.error('Usage: node tools/render.js video|still [--size 2560x1440] [--time 15.2] [--seed 8] [--axes] [--zoom 1] [--samples n] [--fps 60] [--loop 5]');
-  process.exit(1);
-}
-const view = { width, height, axes: values.axes, zoom: Number(values.zoom), name: values.name };
+const cloudWidth = values['cloud-width'] ? numberIn(WIDTH_RANGE, 'cloud-width', values['cloud-width']) : layout.cloudWidth;
+const { draft } = values;
+const [width, height] = draft ? fitPixels(size, DRAFT_PIXELS) : size;
+const view = {
+  width, height, draft, axes: values.axes, name: values.name,
+  zoom: values.zoom ? numberIn([0.1, 10], 'zoom', values.zoom) : layout.zoom,
+  shift: numberIn(SHIFT_RANGE, 'shift', values.shift),
+  coarseness: draft ? 2 : 1,
+};
 
 const server = await startServer(0);
 const browser = await puppeteer.launch({
@@ -44,6 +73,7 @@ const browser = await puppeteer.launch({
   args: ['--use-angle=d3d11', '--ignore-gpu-blocklist', '--force-high-performance-gpu'],
 });
 try {
+  const started = Date.now();
   const page = await browser.newPage();
   page.on('pageerror', (error) => console.error(error));
   page.on('console', (message) => { if (message.type() === 'error') console.error(message.text()); });
@@ -53,24 +83,26 @@ try {
     if (percent !== shown) console.log(`${text} ${percent}%`);
     shown = percent;
   });
-  const query = new URLSearchParams({ headless: '' });
-  if (values.seed) query.set('seed', values.seed);
+  const query = new URLSearchParams({ headless: '', seed: values.seed, cloud: cloudWidth });
+  if (draft) query.set('draft', '');
   if (loop) query.set('loop', loop);
-  if (loop && values.time) query.set('view', Number(values.time));
+  if (loop) query.set('view', Number(values.time ?? DEFAULT_VIEW));
   await page.goto(`${server.url}?${query}`);
   await page.waitForFunction(() => window.storm || window.stormError, { timeout: 60_000 });
   const failure = await page.evaluate(() => window.stormError);
   if (failure) throw new Error(failure);
   console.log('GPU:', await page.evaluate(() => window.storm.gpu));
 
-  const started = Date.now();
   if (mode === 'still') {
+    const samples = Number(values.samples ?? (draft ? 16 : 64));
     for (const time of (values.time ?? '15.2').split(',').map(Number)) {
-      const saved = await page.evaluate((o) => window.storm.saveStill(o), { ...view, time, samples: Number(values.samples ?? 64) });
+      const saved = await page.evaluate((o) => window.storm.saveStill(o), { ...view, time, samples });
       console.log(path.join(OUTPUT, saved.name));
     }
   } else {
-    const options = { ...view, fps: Number(values.fps), samples: Number(values.samples ?? 6), megabits: Number(values.megabits) };
+    const options = {
+      ...view, megabits: Number(values.megabits), fps: Number(values.fps ?? (draft ? 30 : 60)), samples: Number(values.samples ?? (draft ? 2 : 6)),
+    };
     const saved = await page.evaluate((o) => window.storm.saveVideo({
       ...o, onProgress: (fraction) => window.reportProgress(fraction, 'Rendering'),
     }), options);

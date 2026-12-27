@@ -2,23 +2,28 @@
 // then produce any frame, progressively refined by the number of accumulated samples.
 
 import * as glsl from './shaders.js';
-import { SUN_DIR, cloudShape, createScene } from './storm.js';
+import { MAX_STRIKES, SUN_DIR, cloudShape } from './storm.js';
 import { drawAxes } from './axes.js';
 
 const BLOOM_LEVELS = 7;
-// Voxels along each side of the cloud. Exports use the finer grid; playback needs the faster one.
-export const PREVIEW_GRID = 640;
-export const EXPORT_GRID = 1024;
-const SUN_SIZE = 448;
+// Voxels per 2 world units, which is the whole width of a cloud of width 1: grid for the density, sun for shadows.
+// Rendering gets much slower once the volumes outgrow the GPU's cache. Wide clouds therefore have coarser shadows,
+// which hardly shows, and in the preview (shrink) also a coarser density.
+export const QUALITY = {
+  draft: { grid: 384, sun: 352 },
+  preview: { grid: 640, sun: 448, shrink: true },
+  export: { grid: 1024, sun: 448 },
+};
+const MAX_VOLUME_BYTES = 1.4 * 2 ** 30; // Chrome refused 1.5 GiB and more on a 12 GB graphics card
 const FINE_STEP = 0.0036; // distance between samples inside the cloud
 const SHARPEN = 0.9;
+const BOLT_BRIGHTNESS = 11;
 const NOISE_SIZE = 128;
 const SPHERES_SIZE = 256;
 const AMBIENT_SIZE = 128;
 const FLASH_SIZE = 144;
 
-export function createRenderer(canvas, scene = createScene()) {
-  const { duration, strikes } = scene;
+export function createRenderer(canvas) {
   const gl = canvas.getContext('webgl2', {
     alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true, powerPreference: 'high-performance',
   });
@@ -43,37 +48,55 @@ export function createRenderer(canvas, scene = createScene()) {
   };
   const framebuffer = gl.createFramebuffer();
   const emptyVao = gl.createVertexArray();
-  const boltMeshes = strikes.map((s) => (s.segments.length ? createBoltMesh(gl, s.segments) : null));
   const overlay = { canvas: new OffscreenCanvas(1, 1), texture: gl.createTexture(), key: '' };
 
-  let volumes = null;
+  let scene = null;
+  let voxel = 0; // size of one in the density volume
+  let boltMeshes = [];
+  const volumes = {};
   let targets = null;
   let frame = null;
 
   // -------------------------------------------------------------- baking
 
-  /** Fill all volumes. Work is split into slices so the page (and GPU watchdog) stays happy. */
-  async function bake(seed, { grid = PREVIEW_GRID, onProgress = () => {} } = {}) {
-    const voxel = 2 / grid;
-    const { spheres, shelfHeight, noiseOffset } = cloudShape(seed);
-    const sphereVao = createInstancedVao(gl, spheres, [4]);
-    volumes ??= {
-      uNoise: createVolume(gl, NOISE_SIZE, gl.RGBA8, 1, gl.REPEAT),
-      uSpheres: createVolume(gl, SPHERES_SIZE, gl.R16F),
-      uDensity: createVolume(gl, grid, gl.R8, 5),
-      uSunDepth: createVolume(gl, SUN_SIZE, gl.R16F),
-      uAmbient: createVolume(gl, AMBIENT_SIZE, gl.RG8),
-      uFlash0: createVolume(gl, FLASH_SIZE, gl.RGBA16F),
-      uFlash1: createVolume(gl, FLASH_SIZE, gl.RGBA16F),
-      uFlash2: createVolume(gl, FLASH_SIZE, gl.RGBA16F),
-      uFlash3: createVolume(gl, FLASH_SIZE, gl.RGBA16F),
+  /**
+   * Prepare a scene (see createScene) with the cloud of the given seed by filling all volumes. See QUALITY.
+   * Work is split into slices so the page (and GPU watchdog) stays happy.
+   */
+  async function bake(nextScene, seed, { quality = QUALITY.export, onProgress = () => {} } = {}) {
+    scene = nextScene;
+    const { width, strikes } = scene;
+    boltMeshes.forEach((mesh) => mesh?.release());
+    boltMeshes = strikes.map((s) => (s.segments.length ? createBoltMesh(gl, s.segments) : null));
+
+    const { grid, sun } = resolutions(quality, width);
+    voxel = 2 / grid;
+    const { spheres, shelfHeight, noiseOffset } = cloudShape(seed, width);
+    const sphereMesh = createInstancedVao(gl, spheres, [4]);
+    // The box around the storm at the given number of voxels per 2 units, optionally only some heights of it.
+    const box = (resolution, format, levels = 1, [bottom, top] = [-1, 1]) => {
+      const across = Math.round((resolution * width) / 4) * 4;
+      return {
+        size: [across, (resolution * (top - bottom)) / 2, across], low: [-width, bottom, -width], high: [width, top, width], format, levels,
+      };
     };
-    if (volumes.uDensity.size !== grid) {
-      gl.deleteTexture(volumes.uDensity.texture);
-      volumes.uDensity = createVolume(gl, grid, gl.R8, 5);
+    const layout = {
+      uNoise: { size: [NOISE_SIZE, NOISE_SIZE, NOISE_SIZE], low: [-1, -1, -1], high: [1, 1, 1], format: gl.RGBA8, levels: 1, wrap: gl.REPEAT },
+      uSpheres: box(SPHERES_SIZE, gl.R16F),
+      uDensity: box(grid, gl.R8, 5, glsl.DENSITY_HEIGHTS),
+      uSunDepth: box(sun, gl.R16F),
+      uAmbient: box(AMBIENT_SIZE, gl.RG8),
+    };
+    for (let i = 0; i < glsl.FLASH_VOLUMES; i++) layout[`uFlash${i}`] = box(FLASH_SIZE, gl.RGBA16F);
+    for (const [name, spec] of Object.entries(layout)) {
+      if (String(volumes[name]?.size) !== String(spec.size)) {
+        if (volumes[name]) gl.deleteTexture(volumes[name].texture);
+        volumes[name] = createVolume(gl, spec);
+      }
+      Object.assign(volumes[name], { low: spec.low, high: spec.high });
     }
     const { uNoise, uSpheres, uDensity, uSunDepth, uAmbient } = volumes;
-    const flashes = [0, 1, 2, 3].map((i) => ({
+    const flashes = Array.from({ length: Math.ceil(strikes.length / 4) }, (_, i) => ({
       volume: volumes[`uFlash${i}`],
       uniforms: { uDensity, uVoxel: voxel, uLights: flashLights(strikes.slice(i * 4, i * 4 + 4)) },
     }));
@@ -84,7 +107,7 @@ export function createRenderer(canvas, scene = createScene()) {
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.enable(gl.BLEND);
         gl.blendEquation(gl.MIN);
-        gl.bindVertexArray(sphereVao);
+        gl.bindVertexArray(sphereMesh.vao);
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, spheres.length / 4);
         gl.disable(gl.BLEND);
       }],
@@ -94,15 +117,16 @@ export function createRenderer(canvas, scene = createScene()) {
       ...flashes.map(({ volume, uniforms }) => ['Lightning', volume, program.flash, uniforms]),
     ];
     for (const [index, [label, volume, prog, uniforms, draw = drawFullscreen]] of steps.entries()) {
-      for (let slice = 0; slice < volume.size; slice++) {
+      const [across, up, slices] = volume.size;
+      for (let slice = 0; slice < slices; slice++) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
         gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, volume.texture, 0, slice);
-        gl.viewport(0, 0, volume.size, volume.size);
-        useProgram(prog, { ...uniforms, uSlice: slice, uSize: volume.size });
+        gl.viewport(0, 0, across, up);
+        useProgram(prog, { ...uniforms, uWidth: width, uSlice: slice, uSize: volume.size, uLow: volume.low, uHigh: volume.high });
         draw();
         if (slice % 8 === 7) {
           await gpuIdle();
-          onProgress((index + slice / volume.size) / steps.length, label);
+          onProgress((index + slice / slices) / steps.length, label);
         }
       }
       if (volume.levels > 1) {
@@ -110,7 +134,7 @@ export function createRenderer(canvas, scene = createScene()) {
         gl.generateMipmap(gl.TEXTURE_3D);
       }
     }
-    gl.deleteVertexArray(sphereVao);
+    sphereMesh.release();
     onProgress(1, 'Ready');
     const error = gl.getError();
     if (error) throw new Error(`Building the storm failed (WebGL error ${error}); the GPU may be out of memory.`);
@@ -119,12 +143,13 @@ export function createRenderer(canvas, scene = createScene()) {
   // -------------------------------------------------------------- frames
 
   /** Start a new frame. Follow with accumulate() one or more times, then present(). */
-  function begin({ time, width, height, zoom = 1, axes = false, coarseness = 1 }) {
+  function begin({ time, width, height, zoom = 1, shift = 0, axes = false, coarseness = 1 }) {
     if (targets?.width !== width || targets?.height !== height) resize(width, height);
+    const { duration, strikes } = scene;
     const wrapped = ((time % duration) + duration) % duration;
     frame = {
       time: wrapped, axes, zoom, coarseness, samples: 0,
-      view: scene.camera(wrapped, zoom),
+      view: scene.camera(wrapped, { zoom, shift }),
       states: strikes.map((s) => scene.strikeState(s, wrapped)),
     };
     bindTarget(targets.sum);
@@ -136,8 +161,8 @@ export function createRenderer(canvas, scene = createScene()) {
   function viewUniforms() {
     const { view, time } = frame;
     return {
-      uRight: view.right, uUp: view.up, uToCamera: view.toCamera, uHalfHeight: view.halfHeight,
-      uResolution: [targets.width, targets.height], uNoise: volumes.uNoise,
+      uRight: view.right, uUp: view.up, uToCamera: view.toCamera, uHalfHeight: view.halfHeight, uOffset: view.offset,
+      uWidth: scene.width, uResolution: [targets.width, targets.height], uNoise: volumes.uNoise,
       ...scene.motion(time),
     };
   }
@@ -147,13 +172,11 @@ export function createRenderer(canvas, scene = createScene()) {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.MAX); // overlapping joints must not add up
-    frame.boltGain = 0;
     boltMeshes.forEach((mesh, i) => {
       const { bolt, reach } = frame.states[i];
       if (!mesh || bolt < 0.004) return;
-      frame.boltGain = Math.max(frame.boltGain, bolt * 11);
       useProgram(program.bolt, {
-        ...viewUniforms(), uDensity: volumes.uDensity, uReach: reach,
+        ...viewUniforms(), uDensity: volumes.uDensity, uReach: reach, uStrength: bolt * BOLT_BRIGHTNESS,
         uPixel: (targets.height / 1440) * Math.sqrt(frame.zoom) * 1.15,
       });
       gl.bindVertexArray(mesh.vao);
@@ -165,14 +188,14 @@ export function createRenderer(canvas, scene = createScene()) {
   /** Add one jittered sample per pixel. */
   function accumulate() {
     const n = frame.samples++;
-    const gains = new Float32Array(16);
+    const gains = new Float32Array(MAX_STRIKES);
     frame.states.forEach((s, i) => { gains[i] = s.glow; });
     bindTarget(targets.sum);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
     gl.blendFunc(gl.ONE, gl.ONE);
     useProgram(program.march, {
-      ...viewUniforms(), ...volumes, uSun: SUN_DIR, uFlashGain: gains,
+      ...viewUniforms(), ...volumes, uVoxel: voxel, uSun: SUN_DIR, uFlashGain: gains,
       uJitter: [halton(n + 1, 2) - 0.5, halton(n + 1, 3) - 0.5], uSample: n, uFineStep: FINE_STEP * frame.coarseness,
     });
     drawFullscreen();
@@ -182,7 +205,7 @@ export function createRenderer(canvas, scene = createScene()) {
   /** Bloom, tone mapping and the optional axes; writes to the canvas. */
   function present() {
     const { bloom, sum, bolt, image } = targets;
-    pass(program.combine, image, { uSum: sum, uBolt: bolt, uScale: 1 / frame.samples, uBoltGain: frame.boltGain });
+    pass(program.combine, image, { uSum: sum, uBolt: bolt, uScale: 1 / frame.samples });
     bloom.forEach((level, i) => pass(program.down, level, { uImage: i ? bloom[i - 1] : image }));
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
@@ -199,10 +222,10 @@ export function createRenderer(canvas, scene = createScene()) {
 
   function updateOverlay() {
     const { width, height } = targets;
-    const key = [width, height, frame.time, frame.zoom].join();
+    const key = JSON.stringify([width, height, scene.width, frame.view]);
     if (key === overlay.key) return;
     overlay.key = key;
-    drawAxes(overlay.canvas, width, height, frame.view);
+    drawAxes(overlay.canvas, width, height, frame.view, scene.width);
     gl.bindTexture(gl.TEXTURE_2D, overlay.texture);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, overlay.canvas);
@@ -297,7 +320,21 @@ export function createRenderer(canvas, scene = createScene()) {
     });
   }
 
-  return { duration, bake, begin, accumulate, present, render, gpuIdle, get samples() { return frame?.samples ?? 0; } };
+  return {
+    bake, begin, accumulate, present, render, gpuIdle,
+    get duration() { return scene.duration; },
+    get samples() { return frame?.samples ?? 0; },
+  };
+}
+
+function resolutions({ grid, sun, shrink }, width) {
+  const [bottom, top] = glsl.DENSITY_HEIGHTS;
+  const smallerLevels = 8 / 7; // each has an eighth of the voxels of the one before
+  const largest = Math.cbrt(MAX_VOLUME_BYTES / (width * width * ((top - bottom) / 2) * smallerLevels));
+  return {
+    grid: Math.floor(Math.min(largest, shrink ? grid * width ** -0.75 : grid) / 32) * 32, // see DENSITY_HEIGHTS
+    sun: Math.round(sun / width / 4) * 4,
+  };
 }
 
 function flashLights(group) {
@@ -308,13 +345,14 @@ function flashLights(group) {
 
 function createBoltMesh(gl, segments) {
   const data = new Float32Array(segments.flatMap((s) => [...s.a, ...s.b, s.gain, s.reach]));
-  return { vao: createInstancedVao(gl, data, [3, 3, 2]), count: segments.length };
+  return { ...createInstancedVao(gl, data, [3, 3, 2]), count: segments.length };
 }
 
 function createInstancedVao(gl, data, layout) {
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
   const stride = layout.reduce((a, b) => a + b) * 4;
   let offset = 0;
@@ -325,13 +363,13 @@ function createInstancedVao(gl, data, layout) {
     offset += size * 4;
   });
   gl.bindVertexArray(null);
-  return vao;
+  return { vao, release: () => { gl.deleteVertexArray(vao); gl.deleteBuffer(buffer); } };
 }
 
-function createVolume(gl, size, format, levels = 1, wrap = gl.CLAMP_TO_EDGE) {
+function createVolume(gl, { size, format, levels, wrap = gl.CLAMP_TO_EDGE }) {
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_3D, texture);
-  gl.texStorage3D(gl.TEXTURE_3D, levels, format, size, size, size);
+  gl.texStorage3D(gl.TEXTURE_3D, levels, format, ...size);
   setSampling(gl, gl.TEXTURE_3D, levels > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR, wrap);
   return { texture, size, levels };
 }

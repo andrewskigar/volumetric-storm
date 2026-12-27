@@ -1,10 +1,21 @@
-// GLSL ES 3.00 sources. Volumes cover the box [-1,1]^3; texture coordinate = p * 0.5 + 0.5.
+// GLSL ES 3.00 sources. Volumes cover the box around the storm, which is uWidth times wider than [-1,1] in x and z.
+// The density volume leaves out the heights that never contain cloud, to save memory.
 
 const HEADER = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler3D;
 precision highp sampler2D;
+`;
+
+export const DENSITY_HEIGHTS = [-0.5625, 0.9375]; // aligned to voxels at every grid size
+
+const BOX = `
+uniform float uWidth;
+vec3 boxUv(vec3 p) { return vec3(p.x / uWidth, p.y, p.z / uWidth) * 0.5 + 0.5; }
+vec3 densityUv(vec3 p) {
+  return vec3(p.x / uWidth * 0.5 + 0.5, (p.y - ${DENSITY_HEIGHTS[0]}) / ${(DENSITY_HEIGHTS[1] - DENSITY_HEIGHTS[0]).toFixed(4)}, p.z / uWidth * 0.5 + 0.5);
+}
 `;
 
 const HASH = `
@@ -55,10 +66,11 @@ void main() {
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
+// World position of the voxel being filled.
 const SLICE_POSITION = `
 uniform float uSlice;
-uniform float uSize;
-vec3 slicePosition() { return vec3(gl_FragCoord.xy, uSlice + 0.5) / uSize * 2.0 - 1.0; }
+uniform vec3 uSize, uLow, uHigh; // voxels along each side, corners of the volume
+vec3 slicePosition() { return mix(uLow, uHigh, vec3(gl_FragCoord.xy, uSlice + 0.5) / uSize); }
 `;
 
 // ---------------------------------------------------------------- baking
@@ -81,17 +93,17 @@ export const SPHERE_BAND = 0.15;
 // Union of spheres, rasterised one z slice at a time with MIN blending.
 export const SPHERES_VS = `${HEADER}
 layout(location = 0) in vec4 sphere;
-uniform float uSlice;
-uniform float uSize;
+uniform float uSlice, uWidth;
+uniform vec3 uSize;
 flat out vec4 vSphere;
 out vec3 vPosition;
 void main() {
-  float z = (uSlice + 0.5) / uSize * 2.0 - 1.0;
+  float z = ((uSlice + 0.5) / uSize.z * 2.0 - 1.0) * uWidth;
   float r = sphere.w + ${SPHERE_BAND};
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.0 - 1.0;
   vSphere = sphere;
   vPosition = vec3(sphere.xy + corner * r, z);
-  gl_Position = abs(z - sphere.z) < r ? vec4(vPosition.xy, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+  gl_Position = abs(z - sphere.z) < r ? vec4(vPosition.x / uWidth, vPosition.y, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
 }`;
 export const SPHERES_FS = `${HEADER}
 flat in vec4 vSphere;
@@ -99,12 +111,12 @@ in vec3 vPosition;
 out vec4 color;
 void main() { color = vec4(distance(vPosition, vSphere.xyz) - vSphere.w); }`;
 
-export const DENSITY_FS = `${HEADER}${HASH}${SLICE_POSITION}
+export const DENSITY_FS = `${HEADER}${HASH}${BOX}${SLICE_POSITION}
 uniform sampler3D uSpheres;
 uniform vec3 uNoiseOffset; // from the seed
 uniform float uShelfHeight;
 out vec4 color;
-float spheres(vec3 p) { return textureLod(uSpheres, p * 0.5 + 0.5, 0.0).r; }
+float spheres(vec3 p) { return textureLod(uSpheres, boxUv(p), 0.0).r; }
 void main() {
   vec3 p = slicePosition();
   vec3 offset = uNoiseOffset;
@@ -114,7 +126,7 @@ void main() {
 
   // Torn, fibrous texture on the anvil and in a few patches; tight billows everywhere else.
   float patches = smoothstep(0.15, 0.6, gradientNoise(p * 2.6 + offset, UNTILED, 21));
-  float shelf = smoothstep(0.12, 0.5, p.x) * smoothstep(-0.17, -0.03, p.y - uShelfHeight);
+  float shelf = smoothstep(0.12, 0.5, p.x / uWidth) * smoothstep(-0.17, -0.03, p.y - uShelfHeight);
   float wispy = clamp(max(shelf, patches * 0.6), 0.0, 1.0);
 
   vec3 w = p * 6.0 + offset;
@@ -152,7 +164,7 @@ void main() {
 }`;
 
 // Optical depth (without the extinction factor) from every voxel towards the sun.
-export const SUN_FS = `${HEADER}${SLICE_POSITION}
+export const SUN_FS = `${HEADER}${BOX}${SLICE_POSITION}
 uniform sampler3D uDensity;
 uniform vec3 uSun;
 uniform float uVoxel;
@@ -162,8 +174,8 @@ void main() {
   float depth = 0.0, stepSize = 0.005;
   for (int i = 0; i < 52; i++) {
     vec3 q = p + uSun * stepSize * 0.5;
-    if (any(greaterThan(abs(q), vec3(1.0)))) break;
-    depth += textureLod(uDensity, q * 0.5 + 0.5, max(0.0, log2(stepSize / uVoxel) - 0.5)).r * stepSize;
+    if (any(greaterThan(abs(q), vec3(uWidth, 1.0, uWidth)))) break;
+    depth += textureLod(uDensity, densityUv(q), max(0.0, log2(stepSize / uVoxel) - 0.5)).r * stepSize;
     p += uSun * stepSize;
     stepSize *= 1.055;
   }
@@ -171,7 +183,7 @@ void main() {
 }`;
 
 // r = visibility of the sky, g = visibility in all directions.
-export const AMBIENT_FS = `${HEADER}${SLICE_POSITION}
+export const AMBIENT_FS = `${HEADER}${BOX}${SLICE_POSITION}
 uniform sampler3D uDensity;
 uniform float uVoxel;
 out vec4 color;
@@ -185,7 +197,7 @@ void main() {
     vec3 dir = vec3(cos(a) * sqrt(1.0 - y * y), y, sin(a) * sqrt(1.0 - y * y));
     float t = 0.006, depth = 0.0, stepSize = 0.012;
     for (int j = 0; j < 9; j++) {
-      depth += textureLod(uDensity, (p + dir * (t + stepSize * 0.5)) * 0.5 + 0.5, log2(stepSize / uVoxel)).r * stepSize;
+      depth += textureLod(uDensity, densityUv(p + dir * (t + stepSize * 0.5)), log2(stepSize / uVoxel)).r * stepSize;
       t += stepSize; stepSize *= 1.4;
     }
     float visible = exp(-depth * 11.0);
@@ -196,7 +208,7 @@ void main() {
 }`;
 
 // Light arriving from up to four strikes (one per channel), each made of four point lights.
-export const FLASH_FS = `${HEADER}${SLICE_POSITION}
+export const FLASH_FS = `${HEADER}${BOX}${SLICE_POSITION}
 uniform sampler3D uDensity;
 uniform float uVoxel;
 uniform vec4 uLights[16];
@@ -211,7 +223,7 @@ void main() {
     float len = length(delta), stepSize = len / 28.0, depth = 0.0;
     float lod = max(1.0, log2(stepSize / uVoxel));
     for (int j = 0; j < 28; j++) {
-      depth += textureLod(uDensity, (p + delta * (float(j) + 0.5) / 28.0) * 0.5 + 0.5, lod).r;
+      depth += textureLod(uDensity, densityUv(p + delta * (float(j) + 0.5) / 28.0), lod).r;
     }
     depth *= stepSize;
     // Three attenuation rates stand in for successive orders of scattering.
@@ -235,16 +247,21 @@ vec3 churn(vec3 p) {
 }
 `;
 
-export const MARCH_FS = `${HEADER}${CHURN}
-uniform sampler3D uSpheres, uDensity, uSunDepth, uAmbient, uFlash0, uFlash1, uFlash2, uFlash3;
-uniform vec4 uFlashGain[4];
+export const FLASH_VOLUMES = 6; // four strikes each
+const eachFlashVolume = (line) => Array.from({ length: FLASH_VOLUMES }, (_, i) => line(i)).join('\n');
+
+export const MARCH_FS = `${HEADER}${CHURN}${BOX}
+uniform sampler3D uSpheres, uDensity, uSunDepth, uAmbient;
+${eachFlashVolume((i) => `uniform sampler3D uFlash${i};`)}
+uniform vec4 uFlashGain[${FLASH_VOLUMES}];
 uniform vec3 uRight, uUp, uToCamera, uSun;
 uniform vec2 uResolution, uJitter;
-uniform float uHalfHeight, uFineStep, uRainFall, uWispDrift;
+uniform float uHalfHeight, uOffset, uVoxel, uFineStep, uRainFall, uWispDrift;
 uniform int uSample;
 out vec4 color;
 
 const float EXTINCTION = 80.0;
+const float CLEAR_LEVEL = 2.0;
 const vec3 SUN_COLOR = vec3(1.0, 0.975, 0.93) * 2.0;
 const vec3 SKY_COLOR = vec3(0.30, 0.41, 0.60) * 0.072;
 const vec3 FLASH_COLOR = vec3(0.53, 0.68, 1.0) * 0.22;
@@ -259,7 +276,7 @@ float rainDensity(vec3 p) {
     float broad = textureLod(uNoise, vec3(q * 0.62, 0.37), 0.0).r;
   float narrow = textureLod(uNoise, vec3(q * 1.9, 0.71), 0.0).g;
   float curtain = smoothstep(0.41, 0.62, broad * 0.45 + narrow * 0.55);
-  float footprint = 1.0 - smoothstep(0.26, 0.66, length(q) + (broad - 0.5) * 0.45);
+  float footprint = 1.0 - smoothstep(0.26, 0.66, length(q) / uWidth + (broad - 0.5) * 0.45);
   float falling = textureLod(uNoise, vec3(q.x * 5.0, p.y * 0.30 + uRainFall, q.y * 5.0), 0.0).a;
   float fade = smoothstep(-1.0, -0.5, p.y - (narrow - 0.5) * 0.5);
   float rain = curtain * (0.55 + 0.9 * falling) * fade;
@@ -273,9 +290,10 @@ float dither(vec2 pixel) { return fract(52.9829189 * fract(dot(pixel, vec2(0.067
 void main() {
   vec2 screen = (gl_FragCoord.xy + uJitter - 0.5 * uResolution) / (0.5 * uResolution.y) * uHalfHeight;
   vec3 dir = -uToCamera;
-  vec3 origin = uRight * screen.x + uUp * screen.y + uToCamera * 3.0;
+  vec3 origin = uRight * screen.x + uUp * (screen.y - uOffset) + uToCamera * 3.0;
 
-  vec3 lo = (vec3(-0.98, -1.0, -0.98) - origin) / dir, hi = (vec3(0.98, 0.9, 0.98) - origin) / dir;
+  float side = 0.98 * uWidth;
+  vec3 lo = (vec3(-side, -1.0, -side) - origin) / dir, hi = (vec3(side, ${DENSITY_HEIGHTS[1]}, side) - origin) / dir;
   vec3 near3 = min(lo, hi), far3 = max(lo, hi);
   float t = max(max(near3.x, near3.y), near3.z), end = min(min(far3.x, far3.y), far3.z);
   if (t >= end) { color = vec4(0.0); return; }
@@ -289,23 +307,29 @@ void main() {
   vec3 light = vec3(0.0);
   float through = 1.0;
   t += jitter * uFineStep * 2.0; // neighbouring rays stay close together, which the GPU cache likes
-  for (int i = 0; i < 420; i++) {
+  for (int i = 0; i < 600; i++) {
     if (t >= end || through < 0.006) break;
     vec3 p = origin + dir * t;
-    float gap = textureLod(uSpheres, p * 0.5 + 0.5, 0.0).r - 0.10;
+    float gap = textureLod(uSpheres, boxUv(p), 0.0).r - 0.10;
     bool wet = p.y < -0.28;
     float stepSize = gap > fine ? gap : fine * mix(1.0, 2.2, 1.0 - through);
     if (gap > fine && wet) stepSize = min(stepSize, 0.028);
 
     vec3 q = p;
     float density = 0.0;
-    if (gap <= fine) { q = churn(p); density = textureLod(uDensity, q * 0.5 + 0.5, 0.0).r * EXTINCTION; }
+    bool clear = false; // no cloud nearby, which a coarse level of the density shows without touching the full one
+    if (gap <= fine) {
+      q = churn(p);
+      clear = textureLod(uDensity, densityUv(q), CLEAR_LEVEL).r == 0.0;
+      if (!clear) density = textureLod(uDensity, densityUv(q), 0.0).r * EXTINCTION;
+    }
     float rain = wet ? rainDensity(p) : 0.0;
     float extinction = density + rain;
-    if (gap <= fine && density < 0.002) stepSize *= 2.0; // clear air between the billows
+    if (gap <= fine && density < 0.002) stepSize *= 2.0; // between the billows
+    if (clear) stepSize = max(stepSize, uVoxel * 0.45 * exp2(CLEAR_LEVEL));
 
     if (extinction > 0.002) {
-      vec3 uvw = q * 0.5 + 0.5;
+      vec3 uvw = boxUv(q);
       float sunDepth = textureLod(uSunDepth, uvw, 0.0).r * EXTINCTION;
       vec2 ambient = textureLod(uAmbient, uvw, 0.0).rg;
       vec3 orders = vec3(1.0, 0.55, 0.26) * exp(-sunDepth * vec3(0.8, 0.24, 0.07));
@@ -314,10 +338,7 @@ void main() {
       vec3 sun = SUN_COLOR * mix(vec3(0.16, 0.18, 0.21), vec3(1.0), height * height) * dot(orders, phases);
       vec3 sky = SKY_COLOR * (ambient.r * 1.25 + ambient.g * 0.45 + 0.05) * mix(0.8, 1.15, smoothstep(-0.5, 0.6, p.y));
       float flash = 0.0;
-      if (uFlashGain[0] != vec4(0.0)) flash += dot(textureLod(uFlash0, uvw, 0.0), uFlashGain[0]);
-      if (uFlashGain[1] != vec4(0.0)) flash += dot(textureLod(uFlash1, uvw, 0.0), uFlashGain[1]);
-      if (uFlashGain[2] != vec4(0.0)) flash += dot(textureLod(uFlash2, uvw, 0.0), uFlashGain[2]);
-      if (uFlashGain[3] != vec4(0.0)) flash += dot(textureLod(uFlash3, uvw, 0.0), uFlashGain[3]);
+      ${eachFlashVolume((i) => `if (uFlashGain[${i}] != vec4(0.0)) flash += dot(textureLod(uFlash${i}, uvw, 0.0), uFlashGain[${i}]);`)}
       // Strikes light the storm from inside: crevices glow, the bulges in front of them stay darker.
       float crevice = 0.4 + 1.9 * pow(1.0 - ambient.g, 3.0);
       vec3 inCloud = sun + sky + FLASH_COLOR * flash * crevice;
@@ -333,23 +354,23 @@ void main() {
 }`;
 
 // One instanced quad per bolt segment, dimmed by whatever cloud lies in front of it.
-export const BOLT_VS = `${HEADER}${CHURN}
+export const BOLT_VS = `${HEADER}${CHURN}${BOX}
 layout(location = 0) in vec3 a;
 layout(location = 1) in vec3 b;
 layout(location = 2) in vec2 style; // gain, reach
 uniform sampler3D uDensity;
 uniform vec3 uRight, uUp, uToCamera;
 uniform vec2 uResolution;
-uniform float uHalfHeight, uReach, uPixel;
+uniform float uHalfHeight, uOffset, uReach, uPixel;
 out vec2 vPosition;
 flat out float vLength, vWidth, vGlow;
 out float vGain;
-vec2 toPixels(vec3 p) { return vec2(dot(p, uRight), dot(p, uUp)) / uHalfHeight * 0.5 * uResolution.y; }
+vec2 toPixels(vec3 p) { return vec2(dot(p, uRight), dot(p, uUp) + uOffset) / uHalfHeight * 0.5 * uResolution.y; }
 float visibility(vec3 p) {
   float depth = 0.0;
-  for (int i = 0; i < 48; i++) {
+  for (int i = 0; i < 160 && depth < 0.2; i++) { // far enough to cross the whole cloud
     vec3 q = churn(p + uToCamera * (float(i) + 0.5) * 0.02);
-    depth += textureLod(uDensity, q * 0.5 + 0.5, 1.0).r * 0.02;
+    depth += textureLod(uDensity, densityUv(q), 1.0).r * 0.02;
   }
   return exp(-depth * 40.0);
 }
@@ -371,24 +392,25 @@ export const BOLT_FS = `${HEADER}
 in vec2 vPosition;
 flat in float vLength, vWidth, vGlow;
 in float vGain;
+uniform float uStrength; // of this strike right now
 out vec4 color;
 void main() {
   float d = length(vec2(vPosition.x - clamp(vPosition.x, 0.0, vLength), vPosition.y)) / vWidth;
   // A crisp disc profile: apparent thickness must not depend on brightness.
   float core = 1.0 - smoothstep(0.55, 1.45, d);
   float halo = max(exp(-d * 0.8) * 0.06, 0.022 * pow(max(0.0, 1.0 - d / vGlow), 3.0));
-  color = vec4((mix(vec3(0.42, 0.58, 1.0), vec3(0.88, 0.93, 1.0), smoothstep(0.0, 0.6, vGain)) * core + vec3(0.36, 0.54, 1.0) * halo) * vGain, 1.0);
+  color = vec4((mix(vec3(0.42, 0.58, 1.0), vec3(0.88, 0.93, 1.0), smoothstep(0.0, 0.6, vGain)) * core + vec3(0.36, 0.54, 1.0) * halo) * vGain * uStrength, 1.0);
 }`;
 
 // ---------------------------------------------------------------- post
 
 export const COMBINE_FS = `${HEADER}
 uniform sampler2D uSum, uBolt;
-uniform float uScale, uBoltGain;
+uniform float uScale;
 out vec4 color;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  color = vec4(texelFetch(uSum, p, 0).rgb * uScale + texelFetch(uBolt, p, 0).rgb * uBoltGain, 1.0);
+  color = vec4(texelFetch(uSum, p, 0).rgb * uScale + texelFetch(uBolt, p, 0).rgb, 1.0);
 }`;
 
 export const DOWN_FS = `${HEADER}

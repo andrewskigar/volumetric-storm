@@ -11,8 +11,8 @@ The same frame with the measuring box switched on:
 
 The commands that made them:
 
-    npm run still -- --time 5.1 --size 1920x1080
-    npm run still -- --time 5.1 --size 1920x1080 --axes
+    npm run still -- --time 5.1 --size 1920x1080 --zoom 0.85
+    npm run still -- --time 5.1 --size 1920x1080 --zoom 0.85 --axes
 
 On the page, press `A` to switch the axes on or off.
 
@@ -22,6 +22,14 @@ On the page, press `A` to switch the axes on or off.
     npm start
 
 Open http://localhost:5173.
+
+Everything is composed at screen resolution, which is quick; only Save still and Export use the full size.
+
+- **Size** picks horizontal or vertical. Vertical shows the upright picture and starts with a narrower cloud.
+- **Cloud width**, **Zoom** and **Move down / up** adjust the composition.
+- **Video** switches between the full circle and a short loop seen from the side that is on screen.
+
+The address keeps all of these, so you can bookmark a composition.
 
 | Key | Action |
 | --- | --- |
@@ -41,28 +49,67 @@ Open http://localhost:5173.
     npm run still
     npm run render
 
-Exports use a finer cloud than the live preview (1024 instead of 640 voxels per side), so they look crisper.
-They need about 2 GB of free video memory.
+Exports use a finer cloud than the live preview, so they look crisper. They need about 3 GB of free video memory.
 
 Without flags you get a 2560x1440 still at 15.2 s, or a 2560x1440 video at 60 fps, both of cloud 8 without axes.
 
+To save time, add `--draft` while you look for a good moment, then run the same command without it.
+
 | Flag | Used by | Default | Meaning |
 | --- | --- | --- | --- |
+| `--draft` | both | off | small, rough and quick, for trying things out |
+| `--layout` | both | from `--size` | `horizontal` or `vertical` |
+| `--shift` | both | `0` | move the picture up (or down, if negative), -0.4 to 0.4 |
+| `--cloud-width` | both | `1.6`, vertical `1` | 1 to 2 |
 | `--time` | still, `--loop` | `15.2` | moment in seconds, 0 to 20; separate several with commas |
 | `--loop` | video | off | make a short looping video of 3 to 15 whole seconds |
 | `--seed` | both | `8` | cloud shape, 0 to 999999 |
-| `--size` | both | `2560x1440` | width x height in pixels |
-| `--zoom` | both | `1` | above 1 is closer, below 1 is further away |
+| `--size` | both | `2560x1440`, vertical `1080x2340` | width x height in pixels |
+| `--zoom` | both | `1`, vertical `0.75` | above 1 is closer, below 1 is further away |
 | `--axes` | both | off | draw the measuring box |
-| `--samples` | both | still `64`, video `6` | passes per frame; more is smoother and slower |
-| `--fps` | video | `60` | frames per second |
+| `--samples` | both | still `64` (draft `16`), video `6` (draft `2`) | passes per frame; more is smoother and slower |
+| `--fps` | video | `60` (draft `30`) | frames per second |
 | `--megabits` | video | `40` | bitrate limit in Mbit/s; lower it for a smaller file |
 | `--name` | both | automatic | file name, with its extension |
+
+### `--draft`
+
+    npm run still -- --draft --time "1.4,5.1,9.08,14.38,17.76"
+    npm run render -- --draft --loop 5 --layout vertical
+    npm run render -- --draft
+
+A draft has the same framing and lightning as the final picture, with about 960x540 pixels. On an RTX 4070 the
+5 second loop takes about 4 seconds as a draft and about a minute in full.
+
+### `--layout`
+
+    npm run still -- --layout horizontal
+    npm run still -- --layout vertical
+
+Horizontal has a wide cloud with extra side towers. Vertical is 1080x2340 with a slimmer cloud and a smaller zoom
+that keeps it inside the narrow frame. `--size`, `--zoom` and `--cloud-width` still override each of these, and
+with only `--size` the layout follows from its shape.
+
+### `--shift`
+
+    npm run still -- --layout vertical --shift 0.15
+    npm run still -- --layout vertical --shift -0.1
+    npm run render -- --layout vertical --loop 5 --shift 0.15
+
+0.15 moves everything up by 15% of the picture's height.
+
+### `--cloud-width`
+
+    npm run still -- --cloud-width 1
+    npm run still -- --cloud-width 1.9 --time 5.1
 
 ### `--time`
 
     npm run still -- --time 5.1
     npm run still -- --time "2.16,5.1,16.94"
+
+Good moments for lightning behind the cloud are 1.4, 9.08 and 14.38; in front of it 3.16, 10.56 and 17.76; inside it
+4.52 and 12.06; and below it 2.16, 5.1, 8.1, 11.4, 15.2 and 16.94.
 
 The page shows a frame number: divide it by 60 to get the time (frame 306 is 5.1 s).
 
@@ -72,10 +119,11 @@ The page shows a frame number: divide it by 60 to get the time (frame 306 is 5.1
     npm run render -- --loop 10 --seed 42
     npm run render -- --loop 5 --time 16.94
 
-Instead of circling the cloud, the camera sways gently and ends where it began. There is one strike to the ground
-and two flashes inside the cloud for about every 5 seconds. `--time` picks the side you look from: the one the full
-video shows at that moment (5.1 s if left out). To preview it on the page, open
-http://localhost:5173/?loop=5&view=16.94.
+Instead of circling the cloud, the camera sways gently and ends where it began. About every
+5 seconds there is one strike below the cloud, one behind it, one in front of it, and three flashes inside.
+`--time` picks the side you look from: the one the full
+video shows at that moment (5.1 s if left out). On
+the page, stop at a side you like and choose a loop under Video.
 
 ### `--seed`
 
@@ -86,10 +134,8 @@ http://localhost:5173/?loop=5&view=16.94.
 
     npm run still -- --size 3840x2160
     npm run still -- --size 3440x1440
-    npm run still -- --size 1440x2560 --zoom 0.8
+    npm run still -- --size 1440x2560
     npm run render -- --size 1920x1080
-
-The third one is an upright phone wallpaper; the smaller zoom keeps the whole cloud inside the narrow frame.
 
 ### `--zoom`
 
@@ -98,8 +144,10 @@ The third one is an upright phone wallpaper; the smaller zoom keeps the whole cl
 
 ### `--axes`
 
-    npm run still -- --axes
-    npm run render -- --axes
+    npm run still -- --axes --zoom 0.85
+    npm run render -- --axes --zoom 0.85
+
+The box is as wide as the cloud, so with the usual wide cloud it only fits the frame at a zoom of 0.85 or less.
 
 ### `--samples`
 
@@ -114,8 +162,8 @@ The third one is an upright phone wallpaper; the smaller zoom keeps the whole cl
 
     npm run render -- --megabits 4
 
-This is a ceiling, not a target. The default video only needs about 16 Mbit/s (40 MB), so values above that
-change little.
+This is a ceiling, not a target. The default video needs roughly 30 Mbit/s (75 MB), so values above that change
+little.
 
 ### `--name`
 
@@ -123,8 +171,8 @@ change little.
     npm run render -- --name my-storm.mp4
 
 Use letters, digits, dots, dashes and underscores only. An existing file with the same name is replaced.
-Automatic names contain the seed, zoom and axes, plus time and size (stills) or height and fps (video), but not
-`--samples` or `--megabits`.
+Automatic names contain the seed, zoom, shift, cloud width, axes and draft where they are not at their usual value, plus
+time and size (stills) or height and fps (video), but not `--samples` or `--megabits`.
 
 ### Several flags together
 
@@ -144,24 +192,28 @@ Automatic names contain the seed, zoom and axes, plus time and size (stills) or 
 | Galaxy S25 | `1080x2340` |
 | Galaxy S25+, S25 Ultra | `1440x3120` |
 
-Three wallpapers for a Galaxy S25, each with a different cloud and lightning strike:
+Try a few moments as drafts first, moved up a little to leave room for icons:
 
-    npm run still -- --seed 8 --time 5.1 --size 1080x2340 --zoom 0.75
-    npm run still -- --seed 12 --time 16.94 --size 1080x2340 --zoom 0.75
-    npm run still -- --seed 5 --time 2.16 --size 1080x2340 --zoom 0.75
+    npm run still -- --layout vertical --shift 0.15 --draft --time "3.16,5.1,9.08,17.76"
 
-A phone screen is narrow, so `--zoom 0.75` keeps the whole cloud in view; use `1` for a closer crop. For another
-phone, use its screen resolution as width x height.
+Then save the one you like at full size:
 
-On the page: pause on a frame you like, set Zoom to about 0.75, choose the phone under "Still size" and press
-Save still. The preview stays widescreen; only the saved picture is upright.
+    npm run still -- --layout vertical --shift 0.15 --time 5.1
+    npm run still -- --size 1440x3120 --shift 0.15 --time 5.1 --seed 12
+
+The first is for a Galaxy S25, the second for an S25+ or Ultra with another cloud. For another phone, use its screen
+resolution as `--size`.
+
+On the page: choose the phone under Size, press N until you like the lightning, set Move down / up and press Save
+still.
 
 ### Moving wallpaper
 
-A 5 second loop for a Galaxy S25, for any cloud:
+A 5 second loop for a Galaxy S25, for any cloud. Leave out `--draft` once you are happy with it:
 
-    npm run render -- --loop 5 --size 1080x2340 --zoom 0.75
-    npm run render -- --loop 5 --size 1080x2340 --zoom 0.75 --seed 12
+    npm run render -- --layout vertical --loop 5 --shift 0.15 --draft
+    npm run render -- --layout vertical --loop 5 --shift 0.15
+    npm run render -- --layout vertical --loop 5 --shift 0.15 --seed 12
 
 Copy the MP4 to the phone, touch and hold the home screen, then choose Wallpaper and style, Change wallpapers,
 Gallery. Pick the video, then the lock screen, home screen or both. Keep videos under 15 seconds and 100 MB:
@@ -181,8 +233,9 @@ part of every automatic file name. The default is `DEFAULT_SEED` in `src/storm.j
 
 - `src/storm.js`: cloud shape, lightning schedule (`STRIKES`) and branching (`CHANNELS`), sun direction, camera
 - `src/shaders.js`: density, lighting, rain, tone mapping
-- `src/renderer.js`: bakes the 3D volumes once per cloud, then ray-marches each frame; `SHARPEN`, `PREVIEW_GRID`
-  and `EXPORT_GRID` set the crispness
+- `src/renderer.js`: bakes the 3D volumes once per cloud, then ray-marches each frame; `SHARPEN` and `QUALITY` set
+  the crispness
+- `src/layout.js`: what the horizontal and vertical layouts start out with
 - `src/axes.js`: the measuring box
 
 ## Licence

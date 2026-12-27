@@ -17,7 +17,7 @@
   label { display: flex; align-items: center; gap: 6px; }
   #scrub { flex: 1 1 100%; margin: 0; }
   #readout { min-width: 5ch; font-variant-numeric: tabular-nums; }
-  #zoom { width: 110px; }
+  #zoom, #shift, #cloud { width: 100px; }
   #frame, #seed { width: 4.6em; }
   .push { margin-left: auto; }
   button, select, input[type=number] { font: inherit; color: inherit; background: #161b24; border: 1px solid #333c4b; border-radius: 6px; padding: 5px 11px; }
@@ -44,17 +44,31 @@
     <label>Frame <input id="frame" type="number" min="0" value="0"></label>
     <output id="readout"></output>
     <label title="A"><input id="axes" type="checkbox"> Axes</label>
-    <label>Zoom <input id="zoom" type="range" min="0.6" max="2.4" step="0.05" value="1"></label>
     <label>Cloud seed <input id="seed" type="number" min="0" max="999999"></label>
     <button id="random" type="button" title="R">Random cloud</button>
-    <label class="push">Still size
+    <label>Cloud width <input id="cloud" type="range" step="0.05"></label>
+    <label>Zoom <input id="zoom" type="range" min="0.4" max="2.4" step="0.05"></label>
+    <label>Move down / up <input id="shift" type="range" step="0.01"></label>
+    <label class="push">Size
       <select id="size">
-        <option value="2560x1440">2560 × 1440</option>
-        <option value="3840x2160">3840 × 2160</option>
-        <option value="3440x1440">3440 × 1440</option>
-        <option value="1440x2560">1440 × 2560</option>
-        <option value="1080x2340">1080 × 2340 (Galaxy S25)</option>
-        <option value="1440x3120">1440 × 3120 (S25+, Ultra)</option>
+        <optgroup label="Horizontal">
+          <option value="2560x1440">2560 × 1440</option>
+          <option value="3840x2160">3840 × 2160</option>
+          <option value="3440x1440">3440 × 1440</option>
+        </optgroup>
+        <optgroup label="Vertical">
+          <option value="1080x2340">1080 × 2340 (Galaxy S25)</option>
+          <option value="1440x3120">1440 × 3120 (S25+, Ultra)</option>
+          <option value="1440x2560">1440 × 2560</option>
+        </optgroup>
+      </select>
+    </label>
+    <label>Video
+      <select id="loop">
+        <option value="">Full circle, 20 s</option>
+        <option value="5">5 s loop from this side</option>
+        <option value="10">10 s loop from this side</option>
+        <option value="15">15 s loop from this side</option>
       </select>
     </label>
     <button id="still" type="button" title="S">Save still</button>

@@ -3,6 +3,19 @@
 A looping 20 second thunderstorm, recreated after [this post](https://x.com/yynill/status/2136950849943511254).
 WebGL2 and GLSL; needs Node and a recent Chrome or Edge. Exports go to `output/`.
 
+![Thundercloud lit from inside by a branching lightning strike](docs/storm.png)
+
+The same frame with the measuring box switched on:
+
+![The same thundercloud inside a measuring box with ticks and X, Y and Z labels](docs/storm-axes.png)
+
+The commands that made them:
+
+    npm run still -- --time 5.1 --size 1920x1080
+    npm run still -- --time 5.1 --size 1920x1080 --axes
+
+On the page, press `A` to switch the axes on or off.
+
 ## Interactive
 
     npm install
@@ -121,3 +134,7 @@ part of every automatic file name. The default is `DEFAULT_SEED` in `src/storm.j
 - `src/shaders.js`: density, lighting, rain, tone mapping
 - `src/renderer.js`: bakes the 3D volumes once, then ray-marches each frame
 - `src/axes.js`: the measuring box
+
+## Licence
+
+[MIT](LICENSE)

@@ -1,7 +1,9 @@
 import { saveStill, saveVideo } from './export.js';
 import { SHIFT_RANGE, fitPixels, layoutOf, parseSize } from './layout.js';
 import { QUALITY, createRenderer } from './renderer.js';
-import { DEFAULT_SEED, DEFAULT_VIEW, LOOP_RANGE, WIDTH_RANGE, createScene } from './storm.js';
+import { DEFAULT_SEED, FORMS } from './cloud.js';
+import { RAIN_RANGE } from './rain.js';
+import { DEFAULT_VIEW, LOOP_RANGE, WIDTH_RANGE, createScene } from './storm.js';
 
 const FPS = 60;
 const PREVIEW_PIXELS = 1920 * 1080; // composing happens at this size at most; only exports use the full one
@@ -21,6 +23,8 @@ const state = {
   zoom: numberFrom('zoom', [0.1, 10]) ?? layout.zoom,
   shift: numberFrom('shift', SHIFT_RANGE) ?? 0,
   cloudWidth: numberFrom('cloud', WIDTH_RANGE) ?? layout.cloudWidth,
+  form: FORMS.find((form) => form === query.get('form')) ?? FORMS[0],
+  rain: numberFrom('rain', RAIN_RANGE) ?? 1,
   loop: parseLoop(query.get('loop')),
   loopView: numberFrom('view', [0, 20]) ?? DEFAULT_VIEW,
   axes: false,
@@ -45,11 +49,11 @@ async function start() {
   await buildStorm(renderer, headless ? exportQuality : QUALITY.preview);
 
   if (headless) {
-    const { seed, cloudWidth, loop, loopView } = state;
+    const { seed, cloudWidth, form, loop, loopView } = state;
     window.storm = {
       gpu: gpuName(canvas),
-      saveStill: (options) => saveStill(renderer, canvas, { seed, cloudWidth, ...options }),
-      saveVideo: (options) => saveVideo(renderer, canvas, { seed, cloudWidth, loop, loopView, ...options }),
+      saveStill: (options) => saveStill(renderer, canvas, { seed, cloudWidth, form, ...options }),
+      saveVideo: (options) => saveVideo(renderer, canvas, { seed, cloudWidth, form, loop, loopView, ...options }),
     };
     return;
   }
@@ -59,10 +63,12 @@ async function start() {
   runPreview(renderer);
 }
 
-/** Needed whenever the seed, cloud width or loop has changed. */
+/** Needed whenever the seed, cloud width, form or loop has changed. */
 function buildStorm(renderer, quality) {
-  scene = createScene({ loop: state.loop, view: state.loopView, width: state.cloudWidth });
-  return renderer.bake(scene, state.seed, {
+  scene = createScene({
+    seed: state.seed, form: state.form, loop: state.loop, view: state.loopView, width: state.cloudWidth,
+  });
+  return renderer.bake(scene, {
     quality,
     onProgress: (fraction, label) => {
       $('status').textContent = `Building cloud ${state.seed}: ${label} ${Math.round(fraction * 100)}%`;
@@ -102,6 +108,8 @@ function rememberInAddress() {
     zoom: state.zoom !== usual.zoom && state.zoom,
     shift: state.shift !== 0 && state.shift,
     cloud: state.cloudWidth !== usual.cloudWidth && state.cloudWidth,
+    form: state.form !== FORMS[0] && state.form,
+    rain: state.rain !== 1 && String(state.rain),
     loop: state.loop ?? false,
     view: state.loop !== undefined && state.loopView !== DEFAULT_VIEW && state.loopView,
   };
@@ -159,8 +167,8 @@ function previewSize(quality) {
 }
 
 function viewOptions([width, height]) {
-  const { seed, zoom, shift, axes, cloudWidth } = state;
-  return { time: preview.frame / FPS, width, height, seed, zoom, shift, axes, cloudWidth };
+  const { seed, zoom, shift, axes, cloudWidth, form, rain } = state;
+  return { time: preview.frame / FPS, width, height, seed, zoom, shift, axes, cloudWidth, form, rain };
 }
 
 function showFrame() {
@@ -173,7 +181,7 @@ function showFrame() {
 
 /** Bring all inputs in line with the state. */
 function showState() {
-  const { seed, zoom, shift, cloudWidth, loop } = state;
+  const { seed, zoom, shift, cloudWidth, form, rain, loop } = state;
   const lastFrame = frameCount() - 1;
   $('scrub').max = $('frame').max = lastFrame;
   $('marks').replaceChildren(...scene.strikes.map((s) => {
@@ -187,6 +195,8 @@ function showState() {
   $('zoom').value = zoom;
   $('shift').value = shift;
   $('cloud').value = cloudWidth;
+  $('form').value = form;
+  $('rain').value = rain;
   $('axes').checked = state.axes;
   $('video').textContent = `Export ${scene.duration} s video`;
 }
@@ -204,6 +214,7 @@ function peakFrame(strike) {
 function bindControls(renderer) {
   [$('shift').min, $('shift').max] = SHIFT_RANGE;
   [$('cloud').min, $('cloud').max] = WIDTH_RANGE;
+  [$('rain').min, $('rain').max] = RAIN_RANGE;
   showState();
 
   const setPlaying = (playing) => {
@@ -256,7 +267,7 @@ function bindControls(renderer) {
   /** Change part of the state. Only a different cloud or lightning schedule takes time to build. */
   const change = async (changes) => {
     if (preview.exporting) return;
-    const rebuild = ['seed', 'cloudWidth', 'loop'].some((key) => key in changes && changes[key] !== state[key]);
+    const rebuild = ['seed', 'cloudWidth', 'form', 'loop'].some((key) => key in changes && changes[key] !== state[key]);
     Object.assign(state, changes);
     rememberInAddress();
     if (rebuild) await run(() => buildStorm(renderer, QUALITY.preview));
@@ -286,6 +297,8 @@ function bindControls(renderer) {
   $('zoom').oninput = (e) => change({ zoom: e.target.valueAsNumber });
   $('shift').oninput = (e) => change({ shift: e.target.valueAsNumber });
   $('cloud').onchange = (e) => change({ cloudWidth: e.target.valueAsNumber });
+  $('form').onchange = (e) => change({ form: e.target.value });
+  $('rain').oninput = (e) => change({ rain: e.target.valueAsNumber });
   $('size').onchange = (e) => changeSize(parseSize(e.target.value));
   $('loop').onchange = (e) => changeLoop(parseLoop(e.target.value));
   $('seed').onchange = (e) => {

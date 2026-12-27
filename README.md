@@ -3,16 +3,21 @@
 A looping 20 second thunderstorm, recreated after [this post](https://x.com/yynill/status/2136950849943511254).
 WebGL2 and GLSL; needs Node and a recent Chrome or Edge. Exports go to `output/`.
 
-![Thundercloud lit from inside by a branching lightning strike](docs/storm.png)
+![Thundercloud with rain falling below it, lit by a branching lightning strike](docs/storm.png)
 
 The same frame with the measuring box switched on:
 
 ![The same thundercloud inside a measuring box with ticks and X, Y and Z labels](docs/storm-axes.png)
 
+The anvil shape in the vertical layout:
+
+<img src="docs/storm-anvil.png" alt="Upright picture of a thunderhead with a flat anvil top, rain and lightning" width="270">
+
 The commands that made them:
 
     npm run still -- --time 5.1 --size 1920x1080 --zoom 0.85
     npm run still -- --time 5.1 --size 1920x1080 --zoom 0.85 --axes
+    npm run still -- --time 5.1 --size 540x1170 --form anvil --seed 12 --shift 0.05
 
 On the page, press `A` to switch the axes on or off.
 
@@ -27,6 +32,7 @@ Everything is composed at screen resolution, which is quick; only Save still and
 
 - **Size** picks horizontal or vertical. Vertical shows the upright picture and starts with a narrower cloud.
 - **Cloud width**, **Zoom** and **Move down / up** adjust the composition.
+- **Shape** switches between a broad heap and a thunderhead with an anvil top. **Rain** goes from none to a downpour.
 - **Video** switches between the full circle and a short loop seen from the side that is on screen.
 
 The address keeps all of these, so you can bookmark a composition.
@@ -61,6 +67,8 @@ To save time, add `--draft` while you look for a good moment, then run the same 
 | `--layout` | both | from `--size` | `horizontal` or `vertical` |
 | `--shift` | both | `0` | move the picture up (or down, if negative), -0.4 to 0.4 |
 | `--cloud-width` | both | `1.6`, vertical `1` | 1 to 2 |
+| `--form` | both | `heap` | `heap` or `anvil`, the shape of the cloud |
+| `--rain` | both | `1` | strength of the rain, 0 (dry) to 2 |
 | `--time` | still, `--loop` | `15.2` | moment in seconds, 0 to 20; separate several with commas |
 | `--loop` | video | off | make a short looping video of 3 to 15 whole seconds |
 | `--seed` | both | `8` | cloud shape, 0 to 999999 |
@@ -103,13 +111,27 @@ with only `--size` the layout follows from its shape.
     npm run still -- --cloud-width 1
     npm run still -- --cloud-width 1.9 --time 5.1
 
+### `--form`
+
+    npm run still -- --form anvil
+    npm run still -- --form anvil --layout vertical --time 5.1 --seed 12
+
+`anvil` is a fully grown thunderhead: its top has spread out flat, with a small dome in the middle. It suits the
+vertical layout. The seed works for both shapes.
+
+### `--rain`
+
+    npm run still -- --rain 0
+    npm run still -- --rain 0.5
+    npm run render -- --rain 2 --loop 5
+
 ### `--time`
 
     npm run still -- --time 5.1
     npm run still -- --time "2.16,5.1,16.94"
 
-Good moments for lightning behind the cloud are 1.4, 9.08 and 14.38; in front of it 3.16, 10.56 and 17.76; inside it
-4.52 and 12.06; and below it 2.16, 5.1, 8.1, 11.4, 15.2 and 16.94.
+Good moments for lightning on the near side of the rain are 3.16, 10.56 and 17.76; in the middle 2.16, 5.1, 8.1, 11.4,
+15.2 and 16.94; and on the far side 1.4, 9.08 and 14.38. The cloud glows from inside at almost any moment.
 
 The page shows a frame number: divide it by 60 to get the time (frame 306 is 5.1 s).
 
@@ -120,7 +142,8 @@ The page shows a frame number: divide it by 60 to get the time (frame 306 is 5.1
     npm run render -- --loop 5 --time 16.94
 
 Instead of circling the cloud, the camera sways gently and ends where it began. About every
-5 seconds there is one strike below the cloud, one behind it, one in front of it, and three flashes inside.
+5 seconds there is one strike in the middle of the rain, one on its far side and one on its near side. The cloud keeps
+flickering in between.
 `--time` picks the side you look from: the one the full
 video shows at that moment (5.1 s if left out). On
 the page, stop at a side you like and choose a loop under Video.
@@ -162,7 +185,7 @@ The box is as wide as the cloud, so with the usual wide cloud it only fits the f
 
     npm run render -- --megabits 4
 
-This is a ceiling, not a target. The default video needs roughly 30 Mbit/s (75 MB), so values above that change
+This is a ceiling, not a target. The default video needs roughly 35 Mbit/s (about 90 MB), so values above that change
 little.
 
 ### `--name`
@@ -171,7 +194,7 @@ little.
     npm run render -- --name my-storm.mp4
 
 Use letters, digits, dots, dashes and underscores only. An existing file with the same name is replaced.
-Automatic names contain the seed, zoom, shift, cloud width, axes and draft where they are not at their usual value, plus
+Automatic names contain the seed, zoom, shift, cloud width, form, rain, axes and draft where they are not at their usual value, plus
 time and size (stills) or height and fps (video), but not `--samples` or `--megabits`.
 
 ### Several flags together
@@ -223,15 +246,40 @@ Samsung gives those limits for older Galaxy phones.
 
 Copy the PNG from `output/` to the phone, open it in Gallery and choose "Set as wallpaper" from the menu.
 
+## How it follows real storms
+
+- **Strikes to the ground** start with a faint leader that forks its way down. When it lands, the return stroke lights
+  the channel and all its branches. Two to four weaker strokes follow about 60 ms apart and use only the main channel,
+  and one of them may leave it glowing. The fading channel breaks up into beads.
+- **Every strike stays inside**: it starts in the cloud and comes down through the rain, which dims it a little. It keeps
+  at least 5% of the rain's width away from the edges, from whichever side you look (`LIGHTNING_MARGIN` in `src/storm.js`).
+- **Flashes inside the cloud** are runs of mostly dim pulses that roll from one part of the cloud to another. A new one
+  starts 4 to 5 times a second, so the cloud never rests (`GLOWS_PER_SECOND` in `src/lightning.js`).
+- **Rain** falls in one heavy shaft with lighter ones beside it. The shafts lean with the wind, get heavier and
+  lighter in surges, and spread out as spray at the ground. Lightning lights them up.
+- **The cloud base** is flat, because clouds form at one height.
+
+Some things are changed on purpose. The leader takes 70 ms, about twice as long as in nature, so that you can see it at
+60 fps. Rain at this scale would need minutes to reach the ground; here it takes about 0.6 seconds. And only a
+very busy storm flashes this often.
+
+Sources: US National Weather Service on [return strokes](https://www.weather.gov/safety/lightning-science-return-stroke),
+[dart leaders](https://www.weather.gov/safety/lightning-science-dart-leaders) and
+[downbursts](https://www.weather.gov/spotterguide/downbursts); [Rakov](https://iee.usp.br/sites/default/files/biblioteca/producao/2013/Livros/Rakov.pdf)
+on the number of strokes and the time between them; [Storm Highway](https://stormhighway.com/types.php) on types of lightning.
+
 ## Cloud seed
 
-The seed (0 to 999999) decides the shape of the cloud: tower, lean, shelf and every billow. The same seed
+The seed (0 to 999999) decides the shape of the cloud (tower, lean, shelf and every billow) and where it rains. The same seed
 always gives the same cloud. Set it on the page, in the address (`?seed=42`) or with `--seed 42`; it is
-part of every automatic file name. The default is `DEFAULT_SEED` in `src/storm.js`.
+part of every automatic file name. The default is `DEFAULT_SEED` in `src/cloud.js`.
 
 ## Where things are
 
-- `src/storm.js`: cloud shape, lightning schedule (`STRIKES`) and branching (`CHANNELS`), sun direction, camera
+- `src/storm.js`: camera, sun direction and motion
+- `src/cloud.js`: the two cloud shapes
+- `src/lightning.js`: lightning schedule (`STRIKES`), glows inside the cloud, flicker, and branching (`CHANNELS`)
+- `src/rain.js`: where it rains and how many drops (`DROPS`)
 - `src/shaders.js`: density, lighting, rain, tone mapping
 - `src/renderer.js`: bakes the 3D volumes once per cloud, then ray-marches each frame; `SHARPEN` and `QUALITY` set
   the crispness

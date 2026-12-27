@@ -49,13 +49,15 @@ async function pickEncoding(width, height, framerate, bitrate) {
   throw new Error(`This browser cannot encode H.264 at ${width}x${height}, ${framerate} fps. Use a recent Chrome or Edge.`);
 }
 
-/** The settings that are not at their usual value. cloudWidth and draft are only passed along for the name. */
-function variant({ width, height, axes, zoom = 1, shift = 0, cloudWidth, draft }) {
+/** The settings that are not at their usual value. cloudWidth, form and draft are only passed along for the name. */
+function variant({ width, height, axes, zoom = 1, shift = 0, rain = 1, cloudWidth, form, draft }) {
   const percent = Math.round(shift * 100);
   return [
     zoom !== 1 && `-zoom${zoom}`,
     percent !== 0 && `-${percent > 0 ? 'up' : 'down'}${Math.abs(percent)}`,
     cloudWidth !== layoutOf([width, height]).cloudWidth && `-cloud${cloudWidth}`,
+    form === 'anvil' && '-anvil',
+    rain !== 1 && (rain ? `-rain${rain}` : '-dry'),
     axes && '-axes',
     draft && '-draft',
   ].filter(Boolean).join('');

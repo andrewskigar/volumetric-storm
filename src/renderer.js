@@ -2,8 +2,10 @@
 // then produce any frame, progressively refined by the number of accumulated samples.
 
 import * as glsl from './shaders.js';
-import { MAX_STRIKES, SUN_DIR, cloudShape } from './storm.js';
 import { drawAxes } from './axes.js';
+import { MAX_LAMPS } from './lightning.js';
+import { RAIN_RANGE } from './rain.js';
+import { SUN_DIR } from './storm.js';
 
 const BLOOM_LEVELS = 7;
 // Voxels per 2 world units, which is the whole width of a cloud of width 1: grid for the density, sun for shadows.
@@ -21,7 +23,8 @@ const BOLT_BRIGHTNESS = 11;
 const NOISE_SIZE = 128;
 const SPHERES_SIZE = 256;
 const AMBIENT_SIZE = 128;
-const FLASH_SIZE = 144;
+const FLASH_SIZE = 128;
+const FALLS_PER_SECOND = 1.7; // of a raindrop, from cloud to ground; real rain would take minutes at this scale
 
 export function createRenderer(canvas) {
   const gl = canvas.getContext('webgl2', {
@@ -39,8 +42,10 @@ export function createRenderer(canvas) {
     sun: createProgram(gl, glsl.FULLSCREEN_VS, glsl.SUN_FS),
     ambient: createProgram(gl, glsl.FULLSCREEN_VS, glsl.AMBIENT_FS),
     flash: createProgram(gl, glsl.FULLSCREEN_VS, glsl.FLASH_FS),
+    flashMix: createProgram(gl, glsl.FULLSCREEN_VS, glsl.FLASH_MIX_FS),
     march: createProgram(gl, glsl.FULLSCREEN_VS, glsl.MARCH_FS),
     bolt: createProgram(gl, glsl.BOLT_VS, glsl.BOLT_FS),
+    drop: createProgram(gl, glsl.DROP_VS, glsl.DROP_FS),
     combine: createProgram(gl, glsl.FULLSCREEN_VS, glsl.COMBINE_FS),
     down: createProgram(gl, glsl.FULLSCREEN_VS, glsl.DOWN_FS),
     up: createProgram(gl, glsl.FULLSCREEN_VS, glsl.UP_FS),
@@ -53,6 +58,7 @@ export function createRenderer(canvas) {
   let scene = null;
   let voxel = 0; // size of one in the density volume
   let boltMeshes = [];
+  let rain = null;
   const volumes = {};
   let targets = null;
   let frame = null;
@@ -60,18 +66,22 @@ export function createRenderer(canvas) {
   // -------------------------------------------------------------- baking
 
   /**
-   * Prepare a scene (see createScene) with the cloud of the given seed by filling all volumes. See QUALITY.
+   * Prepare a scene (see createScene) by filling all volumes. See QUALITY.
    * Work is split into slices so the page (and GPU watchdog) stays happy.
    */
-  async function bake(nextScene, seed, { quality = QUALITY.export, onProgress = () => {} } = {}) {
+  async function bake(nextScene, { quality = QUALITY.export, onProgress = () => {} } = {}) {
     scene = nextScene;
-    const { width, strikes } = scene;
-    boltMeshes.forEach((mesh) => mesh?.release());
-    boltMeshes = strikes.map((s) => (s.segments.length ? createBoltMesh(gl, s.segments) : null));
+    const { width, strikes, lamps } = scene;
+    boltMeshes.forEach((mesh) => mesh.release());
+    boltMeshes = strikes.map((s) => createBoltMesh(gl, s.segments));
+
+    rain?.mesh.release();
+    const { shafts, drops } = scene.rain;
+    rain = { shafts, mesh: createInstancedVao(gl, drops, [4]), count: drops.length / 4 };
 
     const { grid, sun } = resolutions(quality, width);
     voxel = 2 / grid;
-    const { spheres, shelfHeight, noiseOffset } = cloudShape(seed, width);
+    const { spheres, shelfHeight, noiseOffset } = scene.cloud;
     const sphereMesh = createInstancedVao(gl, spheres, [4]);
     // The box around the storm at the given number of voxels per 2 units, optionally only some heights of it.
     const box = (resolution, format, levels = 1, [bottom, top] = [-1, 1]) => {
@@ -86,6 +96,7 @@ export function createRenderer(canvas) {
       uDensity: box(grid, gl.R8, 5, glsl.DENSITY_HEIGHTS),
       uSunDepth: box(sun, gl.R16F),
       uAmbient: box(AMBIENT_SIZE, gl.RG8),
+      uFlash: box(FLASH_SIZE, gl.R16F),
     };
     for (let i = 0; i < glsl.FLASH_VOLUMES; i++) layout[`uFlash${i}`] = box(FLASH_SIZE, gl.RGBA16F);
     for (const [name, spec] of Object.entries(layout)) {
@@ -96,9 +107,9 @@ export function createRenderer(canvas) {
       Object.assign(volumes[name], { low: spec.low, high: spec.high });
     }
     const { uNoise, uSpheres, uDensity, uSunDepth, uAmbient } = volumes;
-    const flashes = Array.from({ length: Math.ceil(strikes.length / 4) }, (_, i) => ({
+    const flashes = Array.from({ length: Math.ceil(lamps.length / 4) }, (_, i) => ({
       volume: volumes[`uFlash${i}`],
-      uniforms: { uDensity, uVoxel: voxel, uLights: flashLights(strikes.slice(i * 4, i * 4 + 4)) },
+      uniforms: { uDensity, uVoxel: voxel, uLights: flashLights(lamps.slice(i * 4, i * 4 + 4)) },
     }));
     const steps = [
       ['Noise', uNoise, program.noise, {}],
@@ -111,7 +122,7 @@ export function createRenderer(canvas) {
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, spheres.length / 4);
         gl.disable(gl.BLEND);
       }],
-      ['Cloud detail', uDensity, program.density, { uSpheres, uShelfHeight: shelfHeight, uNoiseOffset: noiseOffset }],
+      ['Cloud detail', uDensity, program.density, { uSpheres, uAnvil: scene.form === 'anvil' ? 1 : 0, uShelfHeight: shelfHeight, uNoiseOffset: noiseOffset }],
       ['Sunlight', uSunDepth, program.sun, { uDensity, uSun: SUN_DIR, uVoxel: voxel }],
       ['Sky light', uAmbient, program.ambient, { uDensity, uVoxel: voxel }],
       ...flashes.map(({ volume, uniforms }) => ['Lightning', volume, program.flash, uniforms]),
@@ -143,40 +154,58 @@ export function createRenderer(canvas) {
   // -------------------------------------------------------------- frames
 
   /** Start a new frame. Follow with accumulate() one or more times, then present(). */
-  function begin({ time, width, height, zoom = 1, shift = 0, axes = false, coarseness = 1 }) {
+  function begin({ time, width, height, zoom = 1, shift = 0, rain: rainAmount = 1, axes = false, coarseness = 1 }) {
     if (targets?.width !== width || targets?.height !== height) resize(width, height);
-    const { duration, strikes } = scene;
+    const { duration } = scene;
     const wrapped = ((time % duration) + duration) % duration;
+    const lightning = scene.lightning(wrapped);
     frame = {
-      time: wrapped, axes, zoom, coarseness, samples: 0,
+      time: wrapped, axes, zoom, rainAmount, coarseness, samples: 0,
       view: scene.camera(wrapped, { zoom, shift }),
-      states: strikes.map((s) => scene.strikeState(s, wrapped)),
+      strikes: lightning.strikes, flashGains: new Float32Array(MAX_LAMPS),
     };
+    frame.flashGains.set(lightning.lamps);
+    mixFlashes();
     bindTarget(targets.sum);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    bindTarget(targets.bolt);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     drawBolts();
+    if (rainAmount > 0) drawDrops();
+  }
+
+  function mixFlashes() {
+    const { texture, size: [across, up, slices] } = volumes.uFlash;
+    useProgram(program.flashMix, { ...volumes, uFlashGain: frame.flashGains, uSlice: 0 });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.viewport(0, 0, across, up);
+    for (let slice = 0; slice < slices; slice++) {
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, 0, slice);
+      gl.uniform1f(program.flashMix.uniforms.get('uSlice').location, slice);
+      drawFullscreen();
+    }
   }
 
   function viewUniforms() {
-    const { view, time } = frame;
+    const { view, time, rainAmount } = frame;
     return {
       uRight: view.right, uUp: view.up, uToCamera: view.toCamera, uHalfHeight: view.halfHeight, uOffset: view.offset,
       uWidth: scene.width, uResolution: [targets.width, targets.height], uNoise: volumes.uNoise,
+      uRainAmount: rainAmount, uShafts: rain.shafts,
       ...scene.motion(time),
     };
   }
 
   function drawBolts() {
-    bindTarget(targets.bolt);
-    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.MAX); // overlapping joints must not add up
     boltMeshes.forEach((mesh, i) => {
-      const { bolt, reach } = frame.states[i];
-      if (!mesh || bolt < 0.004) return;
+      const { leader, channel, branches, beads } = frame.strikes[i];
+      if (Math.max(leader, channel, branches) < 0.004) return;
       useProgram(program.bolt, {
-        ...viewUniforms(), uDensity: volumes.uDensity, uReach: reach, uStrength: bolt * BOLT_BRIGHTNESS,
+        ...viewUniforms(), uDensity: volumes.uDensity, uLeader: leader, uBeads: beads,
+        uChannel: channel * BOLT_BRIGHTNESS, uBranches: branches * BOLT_BRIGHTNESS,
         uPixel: (targets.height / 1440) * Math.sqrt(frame.zoom) * 1.15,
       });
       gl.bindVertexArray(mesh.vao);
@@ -185,17 +214,28 @@ export function createRenderer(canvas) {
     gl.disable(gl.BLEND);
   }
 
+  function drawDrops() {
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    useProgram(program.drop, {
+      ...viewUniforms(), ...volumes, uFalls: Math.round(FALLS_PER_SECOND * scene.duration),
+      uPixel: (targets.height / 1440) * Math.sqrt(frame.zoom) * 0.75,
+    });
+    gl.bindVertexArray(rain.mesh.vao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, Math.round(rain.count * Math.min(1, frame.rainAmount / RAIN_RANGE[1])));
+    gl.disable(gl.BLEND);
+  }
+
   /** Add one jittered sample per pixel. */
   function accumulate() {
     const n = frame.samples++;
-    const gains = new Float32Array(MAX_STRIKES);
-    frame.states.forEach((s, i) => { gains[i] = s.glow; });
     bindTarget(targets.sum);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.FUNC_ADD);
     gl.blendFunc(gl.ONE, gl.ONE);
     useProgram(program.march, {
-      ...viewUniforms(), ...volumes, uVoxel: voxel, uSun: SUN_DIR, uFlashGain: gains,
+      ...viewUniforms(), ...volumes, uVoxel: voxel, uSun: SUN_DIR,
       uJitter: [halton(n + 1, 2) - 0.5, halton(n + 1, 3) - 0.5], uSample: n, uFineStep: FINE_STEP * frame.coarseness,
     });
     drawFullscreen();
@@ -339,13 +379,13 @@ function resolutions({ grid, sun, shrink }, width) {
 
 function flashLights(group) {
   const lights = new Float32Array(64);
-  group.forEach((s, i) => lights.set(s.lights.flat(), i * 16));
+  group.forEach((lamp, i) => lights.set(lamp.flat(), i * 16));
   return lights;
 }
 
 function createBoltMesh(gl, segments) {
-  const data = new Float32Array(segments.flatMap((s) => [...s.a, ...s.b, s.gain, s.reach]));
-  return { ...createInstancedVao(gl, data, [3, 3, 2]), count: segments.length };
+  const data = new Float32Array(segments.flatMap((s) => [...s.a, ...s.b, s.gain, s.reach, s.bead, s.main ? 1 : 0]));
+  return { ...createInstancedVao(gl, data, [3, 3, 4]), count: segments.length };
 }
 
 function createInstancedVao(gl, data, layout) {

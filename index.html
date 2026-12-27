@@ -17,7 +17,7 @@
   label { display: flex; align-items: center; gap: 6px; }
   #scrub { flex: 1 1 100%; margin: 0; }
   #readout { min-width: 5ch; font-variant-numeric: tabular-nums; }
-  #zoom, #shift, #cloud { width: 100px; }
+  #zoom, #shift, #cloud, #rain { width: 100px; }
   #frame, #seed { width: 4.6em; }
   .push { margin-left: auto; }
   button, select, input[type=number] { font: inherit; color: inherit; background: #161b24; border: 1px solid #333c4b; border-radius: 6px; padding: 5px 11px; }
@@ -47,6 +47,13 @@
     <label>Cloud seed <input id="seed" type="number" min="0" max="999999"></label>
     <button id="random" type="button" title="R">Random cloud</button>
     <label>Cloud width <input id="cloud" type="range" step="0.05"></label>
+    <label>Shape
+      <select id="form">
+        <option value="heap">Heap</option>
+        <option value="anvil">Anvil</option>
+      </select>
+    </label>
+    <label>Rain <input id="rain" type="range" step="0.1"></label>
     <label>Zoom <input id="zoom" type="range" min="0.4" max="2.4" step="0.05"></label>
     <label>Move down / up <input id="shift" type="range" step="0.01"></label>
     <label class="push">Size

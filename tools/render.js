@@ -7,7 +7,9 @@ import { parseArgs } from 'node:util';
 import puppeteer from 'puppeteer-core';
 import { OUTPUT, startServer } from '../server.js';
 import { LAYOUTS, SHIFT_RANGE, fitPixels, layoutOf, parseSize } from '../src/layout.js';
-import { DEFAULT_SEED, DEFAULT_VIEW, LOOP_RANGE, WIDTH_RANGE } from '../src/storm.js';
+import { DEFAULT_SEED, FORMS } from '../src/cloud.js';
+import { RAIN_RANGE } from '../src/rain.js';
+import { DEFAULT_VIEW, LOOP_RANGE, WIDTH_RANGE } from '../src/storm.js';
 
 const DRAFT_PIXELS = 960 * 540;
 
@@ -20,11 +22,13 @@ const { positionals: [mode], values } = parseArgs({
     axes: { type: 'boolean', default: false },
     'cloud-width': { type: 'string' },
     draft: { type: 'boolean', default: false }, // small, quick and rough
+    form: { type: 'string', default: FORMS[0] }, // heap or anvil
     fps: { type: 'string' },
     layout: { type: 'string' }, // horizontal or vertical: other defaults for size, zoom and cloud width
     loop: { type: 'string' }, // length of a short looping video in whole seconds
     megabits: { type: 'string', default: '40' },
     name: { type: 'string' },
+    rain: { type: 'string', default: '1' }, // strength: 0 is dry, 2 a downpour
     samples: { type: 'string' },
     seed: { type: 'string', default: String(DEFAULT_SEED) }, // cloud shape: 0 to 999999
     shift: { type: 'string', default: '0' }, // moves the picture up by this fraction of its height
@@ -46,6 +50,7 @@ function numberIn([min, max], flag, text) {
 
 if (!['video', 'still'].includes(mode)) fail('Usage: node tools/render.js video|still [flags]. The README lists the flags.');
 if (values.layout && !Object.hasOwn(LAYOUTS, values.layout)) fail('--layout is horizontal or vertical.');
+if (!FORMS.includes(values.form)) fail(`--form is ${FORMS.join(' or ')}.`);
 if (!/^\d{1,6}$/.test(values.seed)) fail('--seed takes a whole number from 0 to 999999.');
 const askedSize = values.size && parseSize(values.size);
 if (askedSize === null) fail('--size looks like 2560x1440.');
@@ -62,6 +67,7 @@ const view = {
   width, height, draft, axes: values.axes, name: values.name,
   zoom: values.zoom ? numberIn([0.1, 10], 'zoom', values.zoom) : layout.zoom,
   shift: numberIn(SHIFT_RANGE, 'shift', values.shift),
+  rain: numberIn(RAIN_RANGE, 'rain', values.rain),
   coarseness: draft ? 2 : 1,
 };
 
@@ -83,7 +89,7 @@ try {
     if (percent !== shown) console.log(`${text} ${percent}%`);
     shown = percent;
   });
-  const query = new URLSearchParams({ headless: '', seed: values.seed, cloud: cloudWidth });
+  const query = new URLSearchParams({ headless: '', seed: values.seed, cloud: cloudWidth, form: values.form });
   if (draft) query.set('draft', '');
   if (loop) query.set('loop', loop);
   if (loop) query.set('view', Number(values.time ?? DEFAULT_VIEW));

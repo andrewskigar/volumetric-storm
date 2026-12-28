@@ -6,7 +6,7 @@
 
 import { TAU, cross, distance, normalize, random } from './maths.js';
 
-export const MAX_LAMPS = 36; // sources of light that can flicker independently: one per strike, the rest for glows
+export const MAX_LAMPS = 40; // sources of light that can flicker independently: one per strike, the rest for glows; a multiple of 4
 const GLOW_LAMPS = 24;
 
 // Strikes to the ground.
@@ -22,14 +22,19 @@ export const STRIKES = [
   { time: 11.34, side: -0.7, radius: 0.5, y: -0.1, power: 1.15 },
   { time: 15.14, side: 0.6, radius: 0.46, y: -0.1, power: 1.3 },
   { time: 16.86, side: 0.8, radius: 0.48, y: -0.1, power: 1.0 },
-  // Through the far side of the rain.
-  { time: 1.34, side: 2.0, radius: 0.36, y: -0.1, power: 1.1 },
-  { time: 9.02, side: -1.9, radius: 0.4, y: -0.08, power: 1.15 },
+  // Further out to the sides.
+  { time: 1.34, side: 1.05, radius: 0.47, y: -0.1, power: 1.1 },
+  { time: 9.02, side: -1.05, radius: 0.47, y: -0.08, power: 1.15 },
+  // Through the far side of the rain, where the cloud hides the upper part.
   { time: 14.32, side: 1.75, radius: 0.44, y: -0.1, power: 1.1 },
   // Through the near side of it.
   { time: 3.1, side: 0.4, radius: 0.55, y: -0.05, power: 1.0 },
   { time: 10.5, side: -0.45, radius: 0.55, y: -0.05, power: 1.05 },
   { time: 17.7, side: -0.1, radius: 0.55, y: -0.05, power: 1.05 },
+  // In the longer pauses between the others.
+  { time: 6.63, side: -0.5, radius: 0.5, y: -0.08, power: 1.1 },
+  { time: 12.96, side: 0.25, radius: 0.5, y: -0.08, power: 1.1 },
+  { time: 19.13, side: -0.65, radius: 0.5, y: -0.08, power: 1.05 },
 ];
 
 // Short loops, for about every five seconds: strikes through the middle, the far side and the near side of the rain.
@@ -49,15 +54,15 @@ export function loopSchedule(loop) {
 const CLOUD_BASE = -0.4;
 const GROUND = -0.98;
 const ATTEMPTS = 24; // at a branch that stays where it is allowed
-const DESCENT = -0.5; // how much every branch must head downwards; sideways ones look wrong
+const DESCENT = -0.42; // how much every branch must head downwards; sideways ones look wrong
 
 // One entry per generation of channel: the return stroke, its branches, their twigs, and so on.
 // Every generation is drawn equally thick; only the brightness drops.
 const CHANNELS = [
-  { gain: 1, detail: 7, forks: [8, 11], childLength: [0.22, 0.8] },
-  { gain: 0.42, detail: 6, forks: [2, 4], childLength: [0.09, 0.34] },
-  { gain: 0.17, detail: 5, forks: [0, 2], childLength: [0.05, 0.13] },
-  { gain: 0.08, detail: 4, forks: [0, 0] },
+  { gain: 1, detail: 7, forks: [10, 13], childLength: [0.55, 1.35] },
+  { gain: 0.5, detail: 6, forks: [2, 4], childLength: [0.1, 0.32] },
+  { gain: 0.22, detail: 5, forks: [0, 2], childLength: [0.05, 0.13] },
+  { gain: 0.11, detail: 4, forks: [0, 0] },
 ];
 
 /**
@@ -198,14 +203,15 @@ function glowLights(source, cloud, rnd) {
   return [[...source, 1], nearby(source, cloud, rnd), nearby(source, cloud, rnd), nearby(source, cloud, rnd)];
 }
 
-/** The same for a strike out of the cloud: some of its light comes from the channel below. */
+/** The same for a strike out of the cloud: some of its light comes from the channel below,
+ * but only a little: rain that is lit too brightly hides the channel. */
 function strikeLights(source, segments, cloud, rnd) {
   const main = segments.filter((s) => s.main);
   const onChannel = (height, weight) => {
     const best = main.reduce((a, b) => (Math.abs(b.a[1] - height) < Math.abs(a.a[1] - height) ? b : a));
     return [...best.a, weight];
   };
-  return [[...source, 1], nearby(source, cloud, rnd), onChannel(-0.55, 0.3), onChannel(-0.8, 0.22)];
+  return [[...source, 1], nearby(source, cloud, rnd), onChannel(-0.55, 0.2), onChannel(-0.8, 0.15)];
 }
 
 // ---------------------------------------------------------------- channels
@@ -218,7 +224,7 @@ function strikeLights(source, segments, cloud, rnd) {
 function boltSegments(path, rnd, { allowed, azimuth }) {
   const between = (lo, hi) => lo + (hi - lo) * rnd();
   const segments = [];
-  const sideways = ([x, , z]) => Math.abs(x * Math.cos(azimuth) - z * Math.sin(azimuth));
+  const toTheRight = ([x, , z]) => x * Math.cos(azimuth) - z * Math.sin(azimuth); // as seen by the camera
   const total = routeLength(path);
 
   /** A jagged path that is allowed all the way. It gets straighter until it fits, or null if it never does. */
@@ -252,22 +258,25 @@ function boltSegments(path, rnd, { allowed, azimuth }) {
     }
 
     const count = Math.round(between(...forks));
+    const firstSide = rnd() < 0.5 ? -1 : 1;
     for (let i = 0; i < count; i++) {
       // Stratified along the channel, so that branches do not all bunch up in one place.
       const s = (main ? 0.16 : 0.12) + (main ? 0.78 : 0.72) * ((i + rnd()) / count);
       const index = Math.floor(s * last);
       const origin = points[index];
-      if (origin[1] > CLOUD_BASE + 0.05) continue;
-      // Branches keep following the leader downwards, splayed out by 20 to 65 degrees.
+      if (origin[1] > CLOUD_BASE - 0.03) continue; // it would come out of the cloud too far away to belong to the bolt
+      // Branches keep following the leader downwards, splayed out by 30 to 70 degrees.
       const ahead = points[Math.min(last, index + 6)];
       const behind = points[Math.max(0, index - 6)];
       const heading = normalize([0, 1, 2].map((k) => ahead[k] - behind[k] + (k === 1 ? -0.5 * distance(ahead, behind) : 0)));
-      const size = childLength[0] + (childLength[1] - childLength[0]) * Math.pow(rnd(), 1.6) * (1 - 0.45 * s);
+      const size = childLength[0] + (childLength[1] - childLength[0]) * rnd() * (1 - 0.45 * s);
       for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-        // Of two directions, take the one that spreads wider as seen by the camera.
-        const [direction] = [0, 1].map(() => splay(heading, between(0.35, 1.13), rnd() * TAU)).sort((a, b) => sideways(b) - sideways(a));
+        // Branches take turns to the left and right, so that they spread out instead of bunching up. If there is no room
+        // on one side, try the other.
+        const side = firstSide * (i % 2 ? -1 : 1) * (attempt < ATTEMPTS / 2 ? 1 : -1);
+        const [direction] = [0, 1, 2, 3].map(() => splay(heading, between(0.5, 1.25), rnd() * TAU)).sort((a, b) => side * (toTheRight(b) - toTheRight(a)));
         if (direction[1] > DESCENT) continue;
-        const drop = Math.min(size * 0.96 ** attempt, (origin[1] - GROUND) / -direction[1]);
+        const drop = Math.min(size * 0.95 ** (attempt % (ATTEMPTS / 2)), (origin[1] - GROUND) / -direction[1]);
         const end = origin.map((c, k) => c + direction[k] * drop);
         if (allowed(end) && addChannel([origin, end], generation + 1, reachAt(s))) break;
       }

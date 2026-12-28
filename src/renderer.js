@@ -19,7 +19,8 @@ export const QUALITY = {
 const MAX_VOLUME_BYTES = 1.4 * 2 ** 30; // Chrome refused 1.5 GiB and more on a 12 GB graphics card
 const FINE_STEP = 0.0036; // distance between samples inside the cloud
 const SHARPEN = 0.9;
-const BOLT_BRIGHTNESS = 11;
+const BOLT_BRIGHTNESS = 15;
+const BOLT_THICKNESS = 1.66; // pixels in a picture 1440 pixels high
 const NOISE_SIZE = 128;
 const SPHERES_SIZE = 256;
 const AMBIENT_SIZE = 128;
@@ -206,7 +207,7 @@ export function createRenderer(canvas) {
       useProgram(program.bolt, {
         ...viewUniforms(), uDensity: volumes.uDensity, uLeader: leader, uBeads: beads,
         uChannel: channel * BOLT_BRIGHTNESS, uBranches: branches * BOLT_BRIGHTNESS,
-        uPixel: (targets.height / 1440) * Math.sqrt(frame.zoom) * 1.15,
+        uPixel: (targets.height / 1440) * Math.sqrt(frame.zoom) * BOLT_THICKNESS,
       });
       gl.bindVertexArray(mesh.vao);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, mesh.count);

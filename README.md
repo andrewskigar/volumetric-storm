@@ -130,8 +130,8 @@ vertical layout. The seed works for both shapes.
     npm run still -- --time 5.1
     npm run still -- --time "2.16,5.1,16.94"
 
-Good moments for lightning on the near side of the rain are 3.16, 10.56 and 17.76; in the middle 2.16, 5.1, 8.1, 11.4,
-15.2 and 16.94; and on the far side 1.4, 9.08 and 14.38. The cloud glows from inside at almost any moment.
+Good moments for lightning are 1.38, 2.16, 3.16, 5.1, 6.67, 8.1, 9.07, 10.56, 11.4, 13, 15.2, 16.94, 17.76 and 19.17. At
+14.38 it strikes on the far side of the rain. The cloud glows from inside at almost any moment.
 
 The page shows a frame number: divide it by 60 to get the time (frame 306 is 5.1 s).
 

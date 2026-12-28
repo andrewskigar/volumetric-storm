@@ -434,7 +434,7 @@ float visibility(vec3 p) {
     if (q.y > RAIN_BASE) break;
     rain += shaftsAt(q, 0.0).x * 0.06;
   }
-  return exp(-depth * 40.0 - rain * RAIN_EXTINCTION * 0.6 * uRainAmount); // rain scatters light forwards, so it dims less than it hides
+  return exp(-depth * 40.0 - rain * RAIN_EXTINCTION * 0.35 * uRainAmount); // rain scatters light forwards, so it dims less than it hides
 }
 void main() {
   vec2 pa = toPixels(a), pb = toPixels(b);
